@@ -29,6 +29,7 @@ export default function RootLayout({
           try {
             var t = localStorage.getItem('cs-theme');
             if (t === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+            localStorage.removeItem('cs-palette');
           } catch(e) {}
         `}} />
       </head>
