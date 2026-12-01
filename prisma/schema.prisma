@@ -72,6 +72,7 @@ model Event {
   campaignStatus   String?                    // null | 'draft' | 'pending_payment' | 'active' | 'paused' | 'completed'
   invoiceId        String?                    // CryptoBot Invoice ID
   invoiceUrl       String?                    // URL для оплаты
+  referralPaidUsdt Float    @default(0)       // сколько рефералки уже выплачено из комиссии 20%
 
   organizer       Organizer?       @relation(fields: [organizerId], references: [id])
   registrations   Registration[]
@@ -167,4 +168,13 @@ model ReferralEarning {
   amount          Float            // USDT
   type            String           // 'commission' | 'first_repost'
   createdAt       DateTime @default(now())
+}
+
+// Идемпотентность CryptoBot webhook (invoice_paid)
+model ProcessedCryptoInvoice {
+  id          String   @id @default(uuid())
+  invoiceId   String   @unique
+  eventId     String?
+  amount      Float?
+  processedAt DateTime @default(now())
 }

@@ -79,6 +79,21 @@ export async function POST(req: NextRequest) {
       where: { userId_eventId: { userId: user.id, eventId } },
     });
 
+    // Уже одобрено / уже начислено — повторная подача запрещена (защита от двойной выплаты)
+    if (
+      existing &&
+      (existing.status === 'APPROVED' ||
+        (existing.paidAmount != null && existing.paidAmount > 0))
+    ) {
+      return NextResponse.json(
+        {
+          error: 'Вы уже получили награду за это мероприятие',
+          code: 'ALREADY_APPROVED',
+        },
+        { status: 409 },
+      );
+    }
+
     let registration;
     if (existing) {
       registration = await prisma.registration.update({

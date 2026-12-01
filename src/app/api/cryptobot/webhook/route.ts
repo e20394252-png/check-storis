@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { getPrisma } from '@/lib/prisma';
 import { verifyCryptoBotSignature } from '@/lib/cryptobot';
 
@@ -7,6 +8,7 @@ export const dynamic = 'force-dynamic';
 /**
  * POST /api/cryptobot/webhook
  * CryptoBot calls this when an invoice is paid.
+ * Идемпотентность: один invoice_id обрабатывается ровно один раз.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -31,10 +33,45 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const { eventId, organizerId, additionalSlots } = JSON.parse(invoice.payload);
+    const invoiceId = invoice.invoice_id != null ? String(invoice.invoice_id) : '';
+    if (!invoiceId) {
+      console.warn('[cryptobot-webhook] Missing invoice_id');
+      return NextResponse.json({ ok: true });
+    }
+
+    let parsed: { eventId?: string; organizerId?: string; additionalSlots?: number };
+    try {
+      parsed = JSON.parse(invoice.payload);
+    } catch {
+      console.warn('[cryptobot-webhook] Bad invoice payload JSON');
+      return NextResponse.json({ ok: true });
+    }
+
+    const { eventId, organizerId, additionalSlots } = parsed;
     const paidAmount = parseFloat(invoice.amount);
 
     const prisma = getPrisma();
+
+    // Идемпотентность: повторный invoice_paid — no-op
+    try {
+      await prisma.processedCryptoInvoice.create({
+        data: {
+          invoiceId,
+          eventId: eventId || null,
+          amount: Number.isFinite(paidAmount) ? paidAmount : null,
+        },
+      });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        return NextResponse.json({ ok: true, duplicate: true });
+      }
+      throw err;
+    }
+
+    if (!eventId) {
+      // например admin_deposit — деньги уже на балансе CryptoBot app
+      return NextResponse.json({ ok: true });
+    }
 
     const event = await prisma.event.findUnique({
       where: { id: eventId },
@@ -47,7 +84,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (additionalSlots && additionalSlots > 0) {
-      // Докупка слотов
       const newRepostsNeeded = (event.repostsNeeded || 0) + additionalSlots;
       const newBudget = (event.repostRewardUsdt || 0) * newRepostsNeeded;
       const newTotal = Math.round(newBudget * 1.2 * 100) / 100;
@@ -58,43 +94,42 @@ export async function POST(req: NextRequest) {
           repostsNeeded: newRepostsNeeded,
           campaignBudget: newBudget,
           campaignTotal: newTotal,
-          campaignStatus: 'active', // ensure active after top-up
+          campaignStatus: 'active',
         },
       });
     } else {
-      // Первичная оплата — активируем кампанию
       await prisma.event.update({
         where: { id: eventId },
         data: {
           campaignStatus: 'active',
-          isActive: true, // make visible to users
+          isActive: true,
         },
       });
     }
 
-    // Update organizer balance
-    await prisma.organizerBalance.upsert({
-      where: { organizerId },
-      create: {
-        organizerId,
-        balance: 0,
-        totalDeposited: paidAmount,
-        totalSpent: 0,
-      },
-      update: {
-        totalDeposited: { increment: paidAmount },
-      },
-    });
+    if (organizerId) {
+      await prisma.organizerBalance.upsert({
+        where: { organizerId },
+        create: {
+          organizerId,
+          balance: 0,
+          totalDeposited: Number.isFinite(paidAmount) ? paidAmount : 0,
+          totalSpent: 0,
+        },
+        update: {
+          totalDeposited: { increment: Number.isFinite(paidAmount) ? paidAmount : 0 },
+        },
+      });
+    }
 
-    // Notify organizer via Telegram
     const orgTelegramId = event.organizer?.telegram_id;
-    if (orgTelegramId) {
+    if (orgTelegramId && Number.isFinite(paidAmount)) {
       const { notifyOrgPaymentReceived } = await import('@/lib/notify');
       notifyOrgPaymentReceived(
         orgTelegramId,
         event.title,
         paidAmount,
-        additionalSlots > 0 ? additionalSlots : undefined,
+        additionalSlots && additionalSlots > 0 ? additionalSlots : undefined,
       ).catch(console.error);
     }
 

@@ -174,6 +174,7 @@ export async function POST(req: NextRequest) {
     await run('Event.invoiceId', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "invoiceId" TEXT;`);
     await run('Event.invoiceUrl', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "invoiceUrl" TEXT;`);
     await run('Event.isFeatured', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "isFeatured" BOOLEAN NOT NULL DEFAULT FALSE;`);
+    await run('Event.referralPaidUsdt', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "referralPaidUsdt" DOUBLE PRECISION NOT NULL DEFAULT 0;`);
 
     // Registration — paidAmount
     await run('Registration.paidAmount', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "paidAmount" DOUBLE PRECISION;`);
@@ -250,6 +251,17 @@ export async function POST(req: NextRequest) {
         amount DOUBLE PRECISION NOT NULL,
         type TEXT NOT NULL,
         "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+
+    // CryptoBot invoice idempotency
+    await run('Table ProcessedCryptoInvoice', `
+      CREATE TABLE IF NOT EXISTS "ProcessedCryptoInvoice" (
+        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+        "invoiceId" TEXT NOT NULL UNIQUE,
+        "eventId" TEXT,
+        amount DOUBLE PRECISION,
+        "processedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
 
