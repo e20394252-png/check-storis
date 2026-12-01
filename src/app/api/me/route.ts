@@ -19,6 +19,11 @@ export async function GET(req: NextRequest) {
 
     const prisma = getPrisma();
 
+    // Напоминания / expiry для views-кампаний (лёгкий фоновый проход)
+    import('@/lib/views-reminders')
+      .then(({ processViewsJobs }) => processViewsJobs(prisma))
+      .catch(console.error);
+
     // Все мероприятия — фронтенд разделит на актуальные и прошедшие
     const events = await prisma.event.findMany({
       orderBy: { createdAt: 'desc' },
@@ -56,7 +61,19 @@ export async function GET(req: NextRequest) {
       _sum: { amount: true },
     }) : null;
 
-    const registrationMap: Record<string, { status: string; createdAt: Date; adminNote?: string | null; paidAmount?: number | null }> = {};
+    const registrationMap: Record<
+      string,
+      {
+        status: string;
+        createdAt: Date;
+        adminNote?: string | null;
+        paidAmount?: number | null;
+        proofAcceptedAt?: string | null;
+        viewsSubmittedAt?: string | null;
+        viewsDetected?: number | null;
+        viewsFinal?: number | null;
+      }
+    > = {};
     if (user?.registrations) {
       for (const reg of user.registrations) {
         registrationMap[reg.eventId] = {
@@ -64,6 +81,10 @@ export async function GET(req: NextRequest) {
           createdAt: reg.createdAt,
           adminNote: reg.adminNote,
           paidAmount: reg.paidAmount,
+          proofAcceptedAt: reg.proofAcceptedAt?.toISOString?.() ?? null,
+          viewsSubmittedAt: reg.viewsSubmittedAt?.toISOString?.() ?? null,
+          viewsDetected: reg.viewsDetected,
+          viewsFinal: reg.viewsFinal,
         };
       }
     }
@@ -103,10 +124,13 @@ export async function GET(req: NextRequest) {
           discountPrice: ev.discountPrice,
           // Paid repost fields
           isPaidRepost: ev.isPaidRepost,
+          payoutMode: ev.payoutMode || 'fixed',
           repostRewardUsdt: ev.repostRewardUsdt,
           repostsNeeded: ev.repostsNeeded,
           repostsFilled: ev.repostsFilled,
           campaignStatus: ev.campaignStatus,
+          viewsReminderHours: ev.viewsReminderHours,
+          viewsWindowMaxHours: ev.viewsWindowMaxHours,
           isFeatured: ev.isFeatured,
           registration: registrationMap[ev.id] || null,
         })),

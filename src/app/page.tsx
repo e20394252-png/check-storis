@@ -4,17 +4,23 @@ import { useEffect, useState, useRef } from 'react';
 
 declare global { interface Window { Telegram: any; } }
 
-type RegStatus = 'none' | 'pending' | 'approved' | 'rejected';
+type RegStatus = 'none' | 'pending' | 'awaiting_views' | 'views_pending' | 'approved' | 'rejected' | 'expired';
 
 interface EventItem {
   id: string; title: string; description?: string|null; date?: string|null;
   location?: string|null; repostUrl?: string|null; imageUrl?: string|null;
   price?: number|null; discountPrice?: number|null;
-  isPaidRepost?: boolean; repostRewardUsdt?: number|null;
+  isPaidRepost?: boolean; payoutMode?: string|null; repostRewardUsdt?: number|null;
   repostsNeeded?: number|null; repostsFilled?: number;
   campaignStatus?: string|null;
+  viewsReminderHours?: number|null;
+  viewsWindowMaxHours?: number|null;
   isFeatured?: boolean;
-  registration: { status: string; createdAt: string; adminNote?: string|null; paidAmount?: number|null } | null;
+  registration: {
+    status: string; createdAt: string; adminNote?: string|null; paidAmount?: number|null;
+    proofAcceptedAt?: string|null; viewsSubmittedAt?: string|null;
+    viewsDetected?: number|null; viewsFinal?: number|null;
+  } | null;
 }
 
 interface WalletData {
@@ -46,10 +52,13 @@ function renderRichText(text: string) {
 }
 
 const statusMeta: Record<RegStatus, { icon: string; label: string; color: string }> = {
-  none:     { icon: '📸', label: 'Зарегистрироваться', color: 'var(--accent-gold)' },
-  pending:  { icon: '⏳', label: 'На проверке',        color: 'var(--accent-warning)' },
-  approved: { icon: '✅', label: 'Одобрено',           color: 'var(--accent-success)' },
-  rejected: { icon: '❌', label: 'Отклонено',          color: 'var(--accent-error)' },
+  none:            { icon: '📸', label: 'Зарегистрироваться', color: 'var(--accent-gold)' },
+  pending:         { icon: '⏳', label: 'На проверке',        color: 'var(--accent-warning)' },
+  awaiting_views:  { icon: '👁', label: 'Ждём просмотры',     color: 'var(--accent-warning)' },
+  views_pending:   { icon: '🔍', label: 'Проверка охвата',    color: 'var(--accent-warning)' },
+  approved:        { icon: '✅', label: 'Одобрено',           color: 'var(--accent-success)' },
+  rejected:        { icon: '❌', label: 'Отклонено',          color: 'var(--accent-error)' },
+  expired:         { icon: '⌛', label: 'Окно закрыто',       color: 'var(--text-muted)' },
 };
 
 export default function App() {
@@ -186,11 +195,10 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const handleUpload = async () => {
+  const handleUpload = async (stage: 'proof' | 'views' = 'proof') => {
     if (!selectedImage || !activeEventId || !initData) return;
-    // For paid reposts — story URL is required
     const currentEvent = meData?.events.find(e => e.id === activeEventId);
-    if (currentEvent?.isPaidRepost && !storyUrl.trim()) {
+    if (stage === 'proof' && currentEvent?.isPaidRepost && !storyUrl.trim()) {
       setUploadError('Для платного репоста ссылка на сторис обязательна');
       return;
     }
@@ -199,7 +207,13 @@ export default function App() {
       const res = await fetch('/api/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initData, eventId: activeEventId, proofBase64: selectedImage, storyUrl: storyUrl || null }),
+        body: JSON.stringify({
+          initData,
+          eventId: activeEventId,
+          proofBase64: selectedImage,
+          storyUrl: stage === 'proof' ? (storyUrl || null) : undefined,
+          stage,
+        }),
       });
       const data = await res.json();
       if (!res.ok) { setUploadError(data.error || 'Ошибка при отправке'); }
@@ -274,22 +288,29 @@ export default function App() {
     }
   };
 
-  const UploadForm = ({ eventId }: { eventId: string }) => {
+  const UploadForm = ({ eventId, stage = 'proof' }: { eventId: string; stage?: 'proof' | 'views' }) => {
     const inputRef = useRef<HTMLInputElement | null>(null);
+    const isViews = stage === 'views';
     return (
       <div style={{ marginTop: 12, borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
         <input ref={el => { inputRef.current = el; }} type="file" accept="image/*" style={{ display: 'none' }} onChange={handleFileChange} />
 
-        {/* Поле для ссылки на сторис */}
-        <div style={{ marginBottom: 12 }}>
-          <label className="cs-field-label">🔗 Ссылка на вашу сторис {meData?.events.find(e => e.id === eventId)?.isPaidRepost ? <span style={{ color:'var(--accent-error)' }}>(обязательно)</span> : '(необязательно)'}</label>
-          <input value={storyUrl} onChange={e => setStoryUrl(e.target.value)} placeholder="https://t.me/..." className="warm-input" style={{ width: '100%', padding: '12px 14px' }} />
-        </div>
+        {!isViews && (
+          <div style={{ marginBottom: 12 }}>
+            <label className="cs-field-label">🔗 Ссылка на вашу сторис {meData?.events.find(e => e.id === eventId)?.isPaidRepost ? <span style={{ color:'var(--accent-error)' }}>(обязательно)</span> : '(необязательно)'}</label>
+            <input value={storyUrl} onChange={e => setStoryUrl(e.target.value)} placeholder="https://t.me/..." className="warm-input" style={{ width: '100%', padding: '12px 14px' }} />
+          </div>
+        )}
+        {isViews && (
+          <div style={{ marginBottom: 12, fontSize: 13, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+            Пришлите скрин списка просмотров этой сториз (счётчик охвата). Без него выплата не начисляется.
+          </div>
+        )}
 
         {!selectedImage ? (
           <div className="upload-zone" onClick={() => inputRef.current?.click()} style={{ padding: '22px 20px', textAlign: 'center' }}>
-            <div style={{ fontSize: 32, marginBottom: 8 }}>📸</div>
-            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>Загрузить скриншот репоста</div>
+            <div style={{ fontSize: 32, marginBottom: 8 }}>{isViews ? '👁' : '📸'}</div>
+            <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>{isViews ? 'Загрузить скрин просмотров' : 'Загрузить скриншот репоста'}</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Нажми, чтобы выбрать фото</div>
           </div>
         ) : (
@@ -299,7 +320,7 @@ export default function App() {
             </div>
             <div style={{ display: 'flex', gap: 10 }}>
               <button onClick={() => inputRef.current?.click()} style={{ flex: 1, padding: '10px', fontSize: 13, fontWeight: 600, background: 'transparent', border: '1px solid var(--border-subtle)', borderRadius: 10, color: 'var(--text-muted)', cursor: 'pointer' }}>Другой файл</button>
-              <button onClick={handleUpload} disabled={uploading} className="warm-btn-primary" style={{ flex: 2, padding: '10px', fontSize: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+              <button onClick={() => handleUpload(stage)} disabled={uploading} className="warm-btn-primary" style={{ flex: 2, padding: '10px', fontSize: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                 {uploading ? <><span style={{ width: 14, height: 14, border: '2px solid rgba(0,0,0,0.3)', borderTopColor: '#000', borderRadius: '50%', display: 'inline-block' }} className="spin" />Отправляем...</> : uploadSuccess ? '✅ Отправлено!' : '✅ Отправить'}
               </button>
             </div>
@@ -307,7 +328,7 @@ export default function App() {
         )}
 
         {uploadError && <div style={{ marginTop: 10, padding: '10px 14px', background: 'rgba(199,92,92,0.1)', border: '1px solid rgba(199,92,92,0.3)', borderRadius: 8, fontSize: 13, color: 'var(--accent-error)' }}>❌ {uploadError}</div>}
-        {uploadSuccess && <div style={{ marginTop: 10, padding: '10px 14px', background: 'rgba(143,188,106,0.1)', border: '1px solid rgba(143,188,106,0.3)', borderRadius: 8, fontSize: 13, color: 'var(--accent-success)' }}>✅ Скриншот отправлен! Ожидайте проверки.</div>}
+        {uploadSuccess && <div style={{ marginTop: 10, padding: '10px 14px', background: 'rgba(143,188,106,0.1)', border: '1px solid rgba(143,188,106,0.3)', borderRadius: 8, fontSize: 13, color: 'var(--accent-success)' }}>✅ {isViews ? 'Скрин просмотров отправлен!' : 'Скриншот отправлен! Ожидайте проверки.'}</div>}
 
         <button onClick={() => { setActiveEventId(null); setSelectedImage(null); }} style={{ width: '100%', marginTop: 10, padding: '9px', fontSize: 12, background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>Отмена</button>
       </div>
@@ -452,18 +473,21 @@ export default function App() {
 
   const renderEventCard = (ev: EventItem) => {
         const reg = ev.registration;
-        const regStatus = (reg ? reg.status : 'none') as RegStatus;
+        const rawStatus = reg ? reg.status : 'none';
+        const regStatus = (statusMeta[rawStatus as RegStatus] ? rawStatus : 'none') as RegStatus;
         const meta = statusMeta[regStatus];
         const isOpen = activeEventId === ev.id;
         const isPast = false;
+        const isViewsMode = !!ev.isPaidRepost && ev.payoutMode === 'views';
 
         const stepRepostDone = !!ev.repostUrl && regStatus !== 'none';
-        const stepUploadDone = regStatus === 'pending' || regStatus === 'approved';
+        const stepUploadDone = ['pending', 'awaiting_views', 'views_pending', 'approved', 'expired'].includes(regStatus);
+        const stepViewsDone = ['views_pending', 'approved'].includes(regStatus);
         const stepDone = regStatus === 'approved';
 
         return (
           <div key={ev.id} className="cs-hero-card" style={{ padding: '18px 20px', marginBottom: 14, position: 'relative', overflow: 'hidden', opacity: isPast ? 0.7 : 1,
-            borderColor: ev.isFeatured ? 'rgba(212,168,83,0.5)' : regStatus === 'approved' ? 'rgba(143,188,106,0.3)' : regStatus === 'pending' ? 'rgba(212,168,83,0.25)' : regStatus === 'rejected' ? 'rgba(199,92,92,0.2)' : undefined,
+            borderColor: ev.isFeatured ? 'rgba(212,168,83,0.5)' : regStatus === 'approved' ? 'rgba(143,188,106,0.3)' : ['pending','awaiting_views','views_pending'].includes(regStatus) ? 'rgba(212,168,83,0.25)' : regStatus === 'rejected' ? 'rgba(199,92,92,0.2)' : undefined,
           }}>
             <div style={{ marginBottom: 14 }}>
               <p className="cs-section-label">Ваши шаги</p>
@@ -473,11 +497,25 @@ export default function App() {
               </div>
               <div className={`cs-step ${stepUploadDone ? 'done' : ''}`}>
                 <span className="cs-step-num">{stepUploadDone ? '✓' : '2'}</span>
-                <span><strong>Скрин</strong> — приложите фото сторис</span>
+                <span><strong>Скрин репоста</strong> — {isViewsMode ? 'фиксация участия (без оплаты)' : 'приложите фото сторис'}</span>
               </div>
+              {isViewsMode && (
+                <div className={`cs-step ${stepViewsDone ? 'done' : ''}`}>
+                  <span className="cs-step-num">{stepViewsDone ? '✓' : '3'}</span>
+                  <span><strong>Скрин просмотров</strong> — по нему считается выплата</span>
+                </div>
+              )}
               <div className={`cs-step ${stepDone ? 'done' : 'pending-step'}`}>
-                <span className="cs-step-num">{stepDone ? '✓' : '3'}</span>
-                <span><strong>Ответ</strong> — {regStatus === 'pending' ? 'на проверке' : regStatus === 'rejected' ? 'нужен новый скрин' : regStatus === 'approved' ? 'вы в списке' : 'после проверки'}</span>
+                <span className="cs-step-num">{stepDone ? '✓' : isViewsMode ? '4' : '3'}</span>
+                <span><strong>Ответ</strong> — {
+                  regStatus === 'pending' ? 'на проверке'
+                  : regStatus === 'awaiting_views' ? 'ждите окно для скрина просмотров'
+                  : regStatus === 'views_pending' ? 'охват на проверке'
+                  : regStatus === 'rejected' ? 'нужен новый скрин'
+                  : regStatus === 'expired' ? 'окно закрыто — без выплаты'
+                  : regStatus === 'approved' ? (isViewsMode ? 'выплата по охвату' : 'вы в списке')
+                  : 'после проверки'
+                }</span>
               </div>
             </div>
             {/* Featured badge */}
@@ -492,7 +530,16 @@ export default function App() {
             {ev.imageUrl && <img src={ev.imageUrl} alt="" className="event-image" />}
 
             {/* Paid repost badge */}
-            {ev.isPaidRepost && ev.repostRewardUsdt && ev.repostRewardUsdt > 0 && (
+            {ev.isPaidRepost && isViewsMode && (
+              <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, padding:'8px 12px', background:'linear-gradient(135deg, rgba(212,168,83,0.1), rgba(143,188,106,0.06))', border:'1px solid rgba(212,168,83,0.25)', borderRadius:10 }}>
+                <span style={{ fontSize:16 }}>👁</span>
+                <div>
+                  <div style={{ fontSize:13, fontWeight:700, color:'var(--accent-warm)' }}>Оплата по охвату</div>
+                  <div style={{ fontSize:11, color:'var(--text-muted)' }}>Без базовой выплаты — только по скрину просмотров</div>
+                </div>
+              </div>
+            )}
+            {ev.isPaidRepost && !isViewsMode && ev.repostRewardUsdt && ev.repostRewardUsdt > 0 && (
               <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, padding:'8px 12px', background:'linear-gradient(135deg, rgba(212,168,83,0.1), rgba(143,188,106,0.06))', border:'1px solid rgba(212,168,83,0.25)', borderRadius:10 }}>
                 <span style={{ fontSize:16 }}>💰</span>
                 <div>
@@ -503,7 +550,7 @@ export default function App() {
                 </div>
               </div>
             )}
-            {ev.isPaidRepost && (!ev.repostRewardUsdt || ev.repostRewardUsdt <= 0) && (
+            {ev.isPaidRepost && !isViewsMode && (!ev.repostRewardUsdt || ev.repostRewardUsdt <= 0) && (
               <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:10, padding:'8px 12px', background:'rgba(200,168,110,0.06)', border:'1px solid var(--border-subtle)', borderRadius:10 }}>
                 <span style={{ fontSize:16 }}>📸</span>
                 <div style={{ fontSize:13, fontWeight:600, color:'var(--text-muted)' }}>Бесплатный репост</div>
@@ -525,7 +572,25 @@ export default function App() {
 
             {regStatus === 'approved' && (
               <div className="approved-banner" style={{ padding: '12px 16px', textAlign: 'center', marginBottom: 10 }}>
-                <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--accent-success)', letterSpacing: '0.04em' }}>✅ ТЫ В СПИСКЕ УЧАСТНИКОВ</div>
+                <div style={{ fontWeight: 800, fontSize: 14, color: 'var(--accent-success)', letterSpacing: '0.04em' }}>
+                  {isViewsMode ? '✅ ВЫПЛАТА ПО ОХВАТУ' : '✅ ТЫ В СПИСКЕ УЧАСТНИКОВ'}
+                </div>
+              </div>
+            )}
+
+            {regStatus === 'awaiting_views' && (
+              <div style={{ padding:'12px 16px', background:'rgba(212,168,83,0.08)', border:'1px solid rgba(212,168,83,0.25)', borderRadius:10, marginBottom:10, fontSize:13, color:'var(--text-muted)', lineHeight:1.45 }}>
+                Участие принято. Через ~{ev.viewsReminderHours ?? 18} ч бот напомнит прислать скрин просмотров. Окно примерно до {ev.viewsWindowMaxHours ?? 26} ч после первого скрина. Без второго скрина выплата = 0.
+              </div>
+            )}
+            {regStatus === 'views_pending' && (
+              <div style={{ padding:'12px 16px', background:'rgba(212,168,83,0.08)', border:'1px solid rgba(212,168,83,0.25)', borderRadius:10, marginBottom:10, fontSize:13, color:'var(--accent-warning)' }}>
+                Скрин просмотров на проверке{reg?.viewsDetected != null ? ` (OCR: ${reg.viewsDetected})` : ''}
+              </div>
+            )}
+            {regStatus === 'expired' && (
+              <div className="cs-alert error" style={{ marginBottom: 12 }}>
+                ⌛ Окно для скрина просмотров закрыто — выплата не начислена
               </div>
             )}
 
@@ -585,7 +650,13 @@ export default function App() {
               </button>
             )}
 
-            {isOpen && <UploadForm eventId={ev.id} />}
+            {!isPast && regStatus === 'awaiting_views' && !isOpen && (
+              <button type="button" onClick={() => openUpload(ev.id)} className="cs-btn-xl warm-btn-primary">
+                👁 Прислать скрин просмотров
+              </button>
+            )}
+
+            {isOpen && <UploadForm eventId={ev.id} stage={regStatus === 'awaiting_views' ? 'views' : 'proof'} />}
           </div>
         );
   };
@@ -628,7 +699,7 @@ export default function App() {
                 <>
                   <h2 style={{ fontSize: 24, fontWeight: 800, margin: '0 0 8px', lineHeight: 1.25, color: 'var(--accent-cream)' }}>{focusEv.title}</h2>
                   <p style={{ fontSize: 15, color: 'var(--text-muted)', margin: '0 0 16px', lineHeight: 1.4 }}>
-                    {[formatDate(focusEv.date), focusEv.location, focusEv.isPaidRepost && focusEv.repostRewardUsdt ? `награда ${focusEv.repostRewardUsdt} USDT` : null]
+                    {[formatDate(focusEv.date), focusEv.location, focusEv.isPaidRepost && focusEv.payoutMode === 'views' ? 'оплата по охвату' : (focusEv.isPaidRepost && focusEv.repostRewardUsdt ? `награда ${focusEv.repostRewardUsdt} USDT` : null)]
                       .filter(Boolean)
                       .join(' · ')}
                   </p>

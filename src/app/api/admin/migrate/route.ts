@@ -175,6 +175,61 @@ export async function POST(req: NextRequest) {
     await run('Event.invoiceUrl', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "invoiceUrl" TEXT;`);
     await run('Event.isFeatured', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "isFeatured" BOOLEAN NOT NULL DEFAULT FALSE;`);
     await run('Event.referralPaidUsdt', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "referralPaidUsdt" DOUBLE PRECISION NOT NULL DEFAULT 0;`);
+    await run('Event.payoutMode', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "payoutMode" TEXT NOT NULL DEFAULT 'fixed';`);
+    await run('Event.rewardsPaidUsdt', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "rewardsPaidUsdt" DOUBLE PRECISION NOT NULL DEFAULT 0;`);
+    await run('Event.viewsBucketsJson', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsBucketsJson" TEXT;`);
+    await run('Event.viewsPayoutCapUsdt', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsPayoutCapUsdt" DOUBLE PRECISION;`);
+    await run('Event.viewsPerThousandUsdt', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsPerThousandUsdt" DOUBLE PRECISION;`);
+    await run('Event.viewsReminderHours', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsReminderHours" DOUBLE PRECISION;`);
+    await run('Event.viewsWindowMaxHours', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsWindowMaxHours" DOUBLE PRECISION;`);
+    await run('Event.viewsAutoPayout', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "viewsAutoPayout" BOOLEAN NOT NULL DEFAULT FALSE;`);
+
+    await run('Registration.proofAcceptedAt', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "proofAcceptedAt" TIMESTAMPTZ;`);
+    await run('Registration.viewsProofUrl', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsProofUrl" TEXT;`);
+    await run('Registration.viewsSubmittedAt', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsSubmittedAt" TIMESTAMPTZ;`);
+    await run('Registration.viewsDetected', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsDetected" INTEGER;`);
+    await run('Registration.viewsFinal', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsFinal" INTEGER;`);
+    await run('Registration.viewsReminderSentAt', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsReminderSentAt" TIMESTAMPTZ;`);
+    await run('Registration.viewsSuspicious', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "viewsSuspicious" BOOLEAN NOT NULL DEFAULT FALSE;`);
+
+    await run('ENUM RegistrationStatus AWAITING_VIEWS', `
+      DO $$ BEGIN
+        ALTER TYPE "RegistrationStatus" ADD VALUE IF NOT EXISTS 'AWAITING_VIEWS';
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;
+    `);
+    await run('ENUM RegistrationStatus VIEWS_PENDING', `
+      DO $$ BEGIN
+        ALTER TYPE "RegistrationStatus" ADD VALUE IF NOT EXISTS 'VIEWS_PENDING';
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;
+    `);
+    await run('ENUM RegistrationStatus EXPIRED', `
+      DO $$ BEGIN
+        ALTER TYPE "RegistrationStatus" ADD VALUE IF NOT EXISTS 'EXPIRED';
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;
+    `);
+
+    await run('Table UserViewSample', `
+      CREATE TABLE IF NOT EXISTS "UserViewSample" (
+        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
+        "userId" TEXT NOT NULL,
+        "registrationId" TEXT,
+        "eventId" TEXT,
+        views INTEGER NOT NULL,
+        "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CONSTRAINT fk_viewsample_user FOREIGN KEY ("userId") REFERENCES "User"(id) ON DELETE CASCADE
+      );
+    `);
+
+    await run('Table AppSetting', `
+      CREATE TABLE IF NOT EXISTS "AppSetting" (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
 
     // Registration — paidAmount
     await run('Registration.paidAmount', `ALTER TABLE "Registration" ADD COLUMN IF NOT EXISTS "paidAmount" DOUBLE PRECISION;`);

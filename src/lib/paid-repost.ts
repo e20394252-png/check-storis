@@ -10,9 +10,9 @@ export class AlreadyProcessedError extends Error {
   }
 }
 
-const REFERRAL_PERCENT = 0.10;
-const FIRST_REPOST_BONUS = 0.10;
-const PLATFORM_COMMISSION_RATE = 0.20;
+export const REFERRAL_PERCENT = 0.10;
+export const FIRST_REPOST_BONUS = 0.10;
+export const PLATFORM_COMMISSION_RATE = 0.20;
 
 export type ApprovePaidResult = {
   rewardAmount: number;
@@ -39,7 +39,7 @@ function round2(n: number): number {
  * Реферальные бонусы платятся только из комиссии кампании (20% от campaignBudget).
  * Не увеличиваем цену для организатора; если пул исчерпан — бонус не платим / режем.
  */
-async function creditReferralFromCommission(
+export async function creditReferralFromCommission(
   tx: Tx,
   params: {
     eventId: string;
@@ -154,7 +154,14 @@ export async function approvePaidRegistration(
       include: { user: true, event: { include: { organizer: true } } },
     });
     if (!reg) throw new Error('Registration not found');
-    if (!reg.event?.isPaidRepost || !reg.event.repostRewardUsdt) {
+    if (!reg.event?.isPaidRepost) {
+      throw new Error('Not a paid repost registration');
+    }
+    // Views-mode: первый approve не платит — используйте acceptViewsParticipation / approveViewsPayout
+    if ((reg.event as any).payoutMode === 'views') {
+      throw new Error('Use views payout flow for this campaign');
+    }
+    if (!reg.event.repostRewardUsdt) {
       throw new Error('Not a paid repost registration');
     }
 

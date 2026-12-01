@@ -127,6 +127,35 @@ bot.start(async (ctx) => {
 });
 
 // ── Callback query handler (approve/reject from admin Telegram message) ────
+/** Суперадмин: переключатель глобального авто-режима выплат по охвату */
+bot.command('viewsauto', async (ctx) => {
+  const superIds = (process.env.SUPER_ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!superIds.includes(String(ctx.from?.id))) {
+    await ctx.reply('⛔ Только суперадмин');
+    return;
+  }
+  const prisma = getPrisma();
+  const { getGlobalViewsAutoPayout } = await import('@/lib/views-payout');
+  const enabled = await getGlobalViewsAutoPayout(prisma);
+  await ctx.reply(
+    `👁 Режим выплат по охвату\n\n` +
+      `Сейчас: ${enabled ? '🟢 АВТО' : '🔴 РУЧНАЯ проверка'}\n` +
+      `Подозрительные и нераспознанные всегда идут модератору.`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: enabled ? '🟢 Авто ВКЛ — выключить' : '🔴 Авто ВЫКЛ — включить',
+              callback_data: enabled ? 'views_auto:off' : 'views_auto:on',
+            },
+          ],
+        ],
+      },
+    },
+  );
+});
+
 bot.on('callback_query', async (ctx) => {
   try {
     const data = (ctx.callbackQuery as any).data as string;
@@ -211,43 +240,65 @@ bot.on('callback_query', async (ctx) => {
         return;
       }
 
+      const { AlreadyProcessedError, approvePaidRegistration, rejectRegistration } = await import(
+        '@/lib/paid-repost'
+      );
       const {
-        AlreadyProcessedError,
-        approvePaidRegistration,
-        rejectRegistration,
-      } = await import('@/lib/paid-repost');
+        acceptViewsParticipation,
+        approveViewsPayout,
+        rejectViewsRegistration,
+      } = await import('@/lib/views-payout');
+
+      const isViews = registration.event?.payoutMode === 'views';
 
       if (action === 'approve') {
         try {
-          const result = await approvePaidRegistration(prisma, registrationId);
+          if (isViews) {
+            // Первый скрин: участие без оплаты
+            const result = await acceptViewsParticipation(prisma, registrationId);
+            await ctx.answerCbQuery('✅ Репост принят — ждём скрин просмотров');
+            await ctx.editMessageReplyMarkup({
+              inline_keyboard: [[{ text: '✅ УЧАСТИЕ ПРИНЯТО (ждём просмотры)', callback_data: 'done' }]],
+            });
+            if (result.userTelegramId) {
+              const { notifyViewsParticipationAccepted } = await import('@/lib/notify');
+              notifyViewsParticipationAccepted(
+                result.userTelegramId,
+                result.eventTitle,
+                result.reminderHours,
+              ).catch(console.error);
+            }
+          } else {
+            const result = await approvePaidRegistration(prisma, registrationId);
 
-          await ctx.answerCbQuery(`✅ Одобрено! +${result.rewardAmount} USDT юзеру`);
-          await ctx.editMessageReplyMarkup({
-            inline_keyboard: [[{ text: `✅ ОДОБРЕНО (+${result.rewardAmount} USDT)`, callback_data: 'done' }]],
-          });
+            await ctx.answerCbQuery(`✅ Одобрено! +${result.rewardAmount} USDT юзеру`);
+            await ctx.editMessageReplyMarkup({
+              inline_keyboard: [[{ text: `✅ ОДОБРЕНО (+${result.rewardAmount} USDT)`, callback_data: 'done' }]],
+            });
 
-          if (result.userTelegramId) {
-            const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
-            notifyUserPaidRepostApproved(
-              result.userTelegramId,
-              result.rewardAmount,
-              result.eventTitle,
-            ).catch(console.error);
-          }
+            if (result.userTelegramId) {
+              const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
+              notifyUserPaidRepostApproved(
+                result.userTelegramId,
+                result.rewardAmount,
+                result.eventTitle,
+              ).catch(console.error);
+            }
 
-          if (result.campaignCompleted) {
-            const { notifyOrgCampaignCompleted } = await import('@/lib/notify');
-            notifyOrgCampaignCompleted(callerTgId, result.eventTitle).catch(console.error);
-          }
+            if (result.campaignCompleted) {
+              const { notifyOrgCampaignCompleted } = await import('@/lib/notify');
+              notifyOrgCampaignCompleted(callerTgId, result.eventTitle).catch(console.error);
+            }
 
-          if (result.referral) {
-            const { notifyReferrerBonus } = await import('@/lib/notify');
-            notifyReferrerBonus(
-              result.referral.referrerTelegramId,
-              result.referral.amount,
-              result.referral.referralName,
-              result.referral.isFirstRepost,
-            ).catch(console.error);
+            if (result.referral) {
+              const { notifyReferrerBonus } = await import('@/lib/notify');
+              notifyReferrerBonus(
+                result.referral.referrerTelegramId,
+                result.referral.amount,
+                result.referral.referralName,
+                result.referral.isFirstRepost,
+              ).catch(console.error);
+            }
           }
         } catch (err) {
           if (err instanceof AlreadyProcessedError) {
@@ -259,7 +310,9 @@ bot.on('callback_query', async (ctx) => {
           await ctx.answerCbQuery('Ошибка сервера');
         }
       } else if (action === 'reject') {
-        const ok = await rejectRegistration(prisma, registrationId);
+        const ok = isViews
+          ? await rejectViewsRegistration(prisma, registrationId)
+          : await rejectRegistration(prisma, registrationId);
         if (!ok) {
           await ctx.answerCbQuery('⚠️ Уже обработано');
           await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
@@ -278,6 +331,129 @@ bot.on('callback_query', async (ctx) => {
           notifyUserPaidRepostRejected(telegramId, eventTitle).catch(console.error);
         }
       }
+      return;
+    }
+
+    // ── Views screenshot moderation ──
+    if (data.startsWith('views_reg:')) {
+      const parts = data.split(':');
+      const action = parts[1];
+      const registrationId = parts[2];
+      const viewsFromBtn = parts[3] != null ? Number(parts[3]) : NaN;
+
+      const prisma = getPrisma();
+      const registration = await prisma.registration.findUnique({
+        where: { id: registrationId },
+        include: { user: true, event: { include: { organizer: true } } },
+      });
+      if (!registration) {
+        await ctx.answerCbQuery('❌ Заявка не найдена');
+        return;
+      }
+
+      const callerTgId = BigInt(ctx.from.id);
+      const isOrg = registration.event?.organizer?.telegram_id === callerTgId;
+      const superIds = (process.env.SUPER_ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const isSuper = superIds.includes(String(ctx.from.id));
+      if (!isOrg && !isSuper) {
+        await ctx.answerCbQuery('⛔ Нет доступа');
+        return;
+      }
+
+      const { AlreadyProcessedError } = await import('@/lib/paid-repost');
+      const { approveViewsPayout, rejectViewsRegistration } = await import('@/lib/views-payout');
+
+      if (action === 'approve') {
+        const viewsCount = Number.isFinite(viewsFromBtn)
+          ? viewsFromBtn
+          : registration.viewsDetected != null
+            ? registration.viewsDetected
+            : NaN;
+        if (!Number.isFinite(viewsCount)) {
+          await ctx.answerCbQuery('Нет числа просмотров — откройте админку');
+          return;
+        }
+        try {
+          const result = await approveViewsPayout(prisma, registrationId, viewsCount);
+          await ctx.answerCbQuery(`✅ +${result.rewardAmount} USDT (${result.views} просм.)`);
+          await ctx.editMessageReplyMarkup({
+            inline_keyboard: [
+              [{ text: `✅ ВЫПЛАЧЕНО ${result.rewardAmount} USDT`, callback_data: 'done' }],
+            ],
+          });
+          if (result.userTelegramId) {
+            const { notifyViewsPayoutApproved } = await import('@/lib/notify');
+            notifyViewsPayoutApproved(
+              result.userTelegramId,
+              result.rewardAmount,
+              result.views,
+              result.eventTitle,
+            ).catch(console.error);
+          }
+          if (result.referral) {
+            const { notifyReferrerBonus } = await import('@/lib/notify');
+            notifyReferrerBonus(
+              result.referral.referrerTelegramId,
+              result.referral.amount,
+              result.referral.referralName,
+              result.referral.isFirstRepost,
+            ).catch(console.error);
+          }
+        } catch (err) {
+          if (err instanceof AlreadyProcessedError) {
+            await ctx.answerCbQuery('⚠️ Уже обработано');
+            return;
+          }
+          console.error('[views_reg] approve:', err);
+          await ctx.answerCbQuery('Ошибка');
+        }
+      } else if (action === 'reject') {
+        const ok = await rejectViewsRegistration(prisma, registrationId);
+        if (!ok) {
+          await ctx.answerCbQuery('⚠️ Уже обработано');
+          return;
+        }
+        await ctx.answerCbQuery('❌ Отклонено');
+        await ctx.editMessageReplyMarkup({
+          inline_keyboard: [[{ text: '❌ ОТКЛОНЕНО', callback_data: 'done' }]],
+        });
+        if (registration.user?.telegram_id) {
+          const { notifyUserPaidRepostRejected } = await import('@/lib/notify');
+          notifyUserPaidRepostRejected(
+            registration.user.telegram_id,
+            registration.event?.title || 'Мероприятие',
+          ).catch(console.error);
+        }
+      } else if (action === 'admin') {
+        const { getAdminUrl } = await import('@/lib/app-url');
+        await ctx.answerCbQuery('Откройте админку');
+        await ctx.reply(`Админка: ${getAdminUrl()}`);
+      }
+      return;
+    }
+
+    // ── Global auto payout toggle (superadmin) ──
+    if (data.startsWith('views_auto:')) {
+      const enabled = data.split(':')[1] === 'on';
+      const superIds = (process.env.SUPER_ADMIN_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+      if (!superIds.includes(String(ctx.from.id))) {
+        await ctx.answerCbQuery('⛔ Только суперадмин');
+        return;
+      }
+      const prisma = getPrisma();
+      const { setGlobalViewsAutoPayout } = await import('@/lib/views-payout');
+      await setGlobalViewsAutoPayout(prisma, enabled);
+      await ctx.answerCbQuery(enabled ? 'Авто-выплаты ВКЛ' : 'Авто-выплаты ВЫКЛ');
+      await ctx.editMessageReplyMarkup({
+        inline_keyboard: [
+          [
+            {
+              text: enabled ? '🟢 Авто ВКЛ — выключить' : '🔴 Авто ВЫКЛ — включить',
+              callback_data: enabled ? 'views_auto:off' : 'views_auto:on',
+            },
+          ],
+        ],
+      });
       return;
     }
   } catch (err) {

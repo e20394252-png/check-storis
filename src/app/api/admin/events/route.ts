@@ -32,15 +32,29 @@ export async function POST(req: NextRequest) {
     price, discountPrice,
     // Paid repost fields
     isPaidRepost, repostRewardUsdt, repostsNeeded,
+    payoutMode, campaignBudget: budgetInput,
+    viewsPayoutCapUsdt, viewsPerThousandUsdt, viewsBucketsJson,
+    viewsReminderHours, viewsWindowMaxHours, viewsAutoPayout,
   } = body;
   if (!title) return NextResponse.json({ error: 'Title required' }, { status: 400 });
+
+  const mode = payoutMode === 'views' ? 'views' : 'fixed';
 
   // Calculate campaign budget if paid
   let campaignBudget: number | null = null;
   let campaignTotal: number | null = null;
   let campaignStatus: string | null = null;
 
-  if (isPaidRepost && repostRewardUsdt && repostsNeeded) {
+  if (isPaidRepost && mode === 'views') {
+    // Организатор задаёт бюджет выплат напрямую; к оплате +20%
+    const budget = Number(budgetInput);
+    if (!budget || budget <= 0) {
+      return NextResponse.json({ error: 'campaignBudget required for views mode' }, { status: 400 });
+    }
+    campaignBudget = Math.round(budget * 100) / 100;
+    campaignTotal = Math.round(campaignBudget * 1.2 * 100) / 100;
+    campaignStatus = 'draft';
+  } else if (isPaidRepost && repostRewardUsdt && repostsNeeded) {
     campaignBudget = Math.round(repostRewardUsdt * repostsNeeded * 100) / 100;
     campaignTotal = Math.round(campaignBudget * 1.2 * 100) / 100; // +20% commission
     campaignStatus = 'draft';
@@ -62,11 +76,18 @@ export async function POST(req: NextRequest) {
       organizerId: me.id,
       // Paid repost fields
       isPaidRepost: !!isPaidRepost,
-      repostRewardUsdt: repostRewardUsdt ? Number(repostRewardUsdt) : null,
+      payoutMode: isPaidRepost ? mode : 'fixed',
+      repostRewardUsdt: mode === 'fixed' && repostRewardUsdt ? Number(repostRewardUsdt) : null,
       repostsNeeded: repostsNeeded ? Number(repostsNeeded) : null,
       campaignBudget,
       campaignTotal,
       campaignStatus,
+      viewsPayoutCapUsdt: viewsPayoutCapUsdt != null ? Number(viewsPayoutCapUsdt) : null,
+      viewsPerThousandUsdt: viewsPerThousandUsdt != null ? Number(viewsPerThousandUsdt) : null,
+      viewsBucketsJson: viewsBucketsJson ? (typeof viewsBucketsJson === 'string' ? viewsBucketsJson : JSON.stringify(viewsBucketsJson)) : null,
+      viewsReminderHours: viewsReminderHours != null ? Number(viewsReminderHours) : null,
+      viewsWindowMaxHours: viewsWindowMaxHours != null ? Number(viewsWindowMaxHours) : null,
+      viewsAutoPayout: !!viewsAutoPayout,
     },
   });
 
@@ -86,7 +107,12 @@ export async function PUT(req: NextRequest) {
   if (me.status !== 'APPROVED') return NextResponse.json({ error: 'Not approved' }, { status: 403 });
 
   const body = await req.json();
-  const { eventId, title, description, date, location, repostUrl, isActive, imageUrl, price, discountPrice, isPaidRepost, repostRewardUsdt, repostsNeeded } = body;
+  const {
+    eventId, title, description, date, location, repostUrl, isActive, imageUrl, price, discountPrice,
+    isPaidRepost, repostRewardUsdt, repostsNeeded, payoutMode, campaignBudget: budgetInput,
+    viewsPayoutCapUsdt, viewsPerThousandUsdt, viewsBucketsJson,
+    viewsReminderHours, viewsWindowMaxHours, viewsAutoPayout,
+  } = body;
   if (!eventId) return NextResponse.json({ error: 'Event ID required' }, { status: 400 });
 
   const prisma = getPrisma();
@@ -120,18 +146,46 @@ export async function PUT(req: NextRequest) {
       updateData.repostRewardUsdt = null;
       updateData.repostsNeeded = null;
       updateData.repostsFilled = 0;
-    } else if (repostRewardUsdt && repostsNeeded) {
-      updateData.repostRewardUsdt = Number(repostRewardUsdt);
-      updateData.repostsNeeded = Number(repostsNeeded);
-      updateData.campaignBudget = Math.round(Number(repostRewardUsdt) * Number(repostsNeeded) * 100) / 100;
-      updateData.campaignTotal = Math.round(updateData.campaignBudget * 1.2 * 100) / 100;
-      // Only set draft if there's no existing campaign status (new campaign)
-      const existing = await prisma.event.findUnique({ where: { id: eventId }, select: { campaignStatus: true } });
-      if (!existing?.campaignStatus) {
-        updateData.campaignStatus = 'draft';
+      updateData.payoutMode = 'fixed';
+      updateData.viewsAutoPayout = false;
+    } else {
+      const mode = payoutMode === 'views' ? 'views' : 'fixed';
+      updateData.payoutMode = mode;
+      if (repostsNeeded != null) updateData.repostsNeeded = Number(repostsNeeded) || null;
+      if (viewsPayoutCapUsdt != null) updateData.viewsPayoutCapUsdt = Number(viewsPayoutCapUsdt);
+      if (viewsPerThousandUsdt != null) updateData.viewsPerThousandUsdt = Number(viewsPerThousandUsdt);
+      if (viewsBucketsJson != null) {
+        updateData.viewsBucketsJson =
+          typeof viewsBucketsJson === 'string' ? viewsBucketsJson : JSON.stringify(viewsBucketsJson);
       }
-      // Don't overwrite active/completed/paused statuses
+      if (viewsReminderHours != null) updateData.viewsReminderHours = Number(viewsReminderHours);
+      if (viewsWindowMaxHours != null) updateData.viewsWindowMaxHours = Number(viewsWindowMaxHours);
+      if (viewsAutoPayout !== undefined) updateData.viewsAutoPayout = !!viewsAutoPayout;
+
+      const existing = await prisma.event.findUnique({
+        where: { id: eventId },
+        select: { campaignStatus: true },
+      });
+
+      if (mode === 'views') {
+        updateData.repostRewardUsdt = null;
+        if (budgetInput != null && Number(budgetInput) > 0) {
+          updateData.campaignBudget = Math.round(Number(budgetInput) * 100) / 100;
+          updateData.campaignTotal = Math.round(updateData.campaignBudget * 1.2 * 100) / 100;
+          if (!existing?.campaignStatus) updateData.campaignStatus = 'draft';
+        }
+      } else if (repostRewardUsdt && repostsNeeded) {
+        updateData.repostRewardUsdt = Number(repostRewardUsdt);
+        updateData.repostsNeeded = Number(repostsNeeded);
+        updateData.campaignBudget = Math.round(Number(repostRewardUsdt) * Number(repostsNeeded) * 100) / 100;
+        updateData.campaignTotal = Math.round(updateData.campaignBudget * 1.2 * 100) / 100;
+        if (!existing?.campaignStatus) {
+          updateData.campaignStatus = 'draft';
+        }
+      }
     }
+  } else if (viewsAutoPayout !== undefined) {
+    updateData.viewsAutoPayout = !!viewsAutoPayout;
   }
 
   // Handle isFeatured (superadmin only)
