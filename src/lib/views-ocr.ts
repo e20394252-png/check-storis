@@ -70,9 +70,10 @@ function normalizeResult(
       ? null
       : Math.max(0, Math.round(Number(viewsRaw)));
 
+  const confRaw = parsed.confidence;
   let confidence: ViewsOcrResult['confidence'] =
-    parsed.confidence === 'high' || parsed.confidence === 'medium' || parsed.confidence === 'low'
-      ? parsed.confidence
+    confRaw === 'high' || confRaw === 'medium' || confRaw === 'low' || confRaw === 'none'
+      ? confRaw
       : views == null
         ? 'low'
         : 'medium';
@@ -88,7 +89,10 @@ function normalizeResult(
     confidence = 'low';
   }
 
-  const ok = views != null && Number.isFinite(views) && confidence !== 'low' && confidence !== 'none';
+  const ok =
+    views != null &&
+    Number.isFinite(views) &&
+    (confidence === 'high' || confidence === 'medium');
 
   return {
     ok,
