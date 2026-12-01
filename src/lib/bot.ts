@@ -204,12 +204,6 @@ bot.on('callback_query', async (ctx) => {
         return;
       }
 
-      if (registration.status !== 'PENDING') {
-        await ctx.answerCbQuery('⚠️ Уже обработано');
-        await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
-        return;
-      }
-
       // Verify the caller is the event organizer
       const callerTgId = BigInt(ctx.from.id);
       if (registration.event?.organizer?.telegram_id !== callerTgId) {
@@ -217,128 +211,68 @@ bot.on('callback_query', async (ctx) => {
         return;
       }
 
-      const event = registration.event;
-      const telegramId = registration.user?.telegram_id;
-      const eventTitle = event?.title || 'Мероприятие';
+      const {
+        AlreadyProcessedError,
+        approvePaidRegistration,
+        rejectRegistration,
+      } = await import('@/lib/paid-repost');
 
       if (action === 'approve') {
-        const rewardAmount = event?.repostRewardUsdt || 0;
+        try {
+          const result = await approvePaidRegistration(prisma, registrationId);
 
-        if (rewardAmount > 0) {
-          // 1. Credit user wallet
-          await prisma.userWallet.upsert({
-            where: { userId: registration.userId },
-            create: {
-              userId: registration.userId,
-              balance: rewardAmount,
-              totalEarned: rewardAmount,
-            },
-            update: {
-              balance: { increment: rewardAmount },
-              totalEarned: { increment: rewardAmount },
-            },
+          await ctx.answerCbQuery(`✅ Одобрено! +${result.rewardAmount} USDT юзеру`);
+          await ctx.editMessageReplyMarkup({
+            inline_keyboard: [[{ text: `✅ ОДОБРЕНО (+${result.rewardAmount} USDT)`, callback_data: 'done' }]],
           });
 
-          // 2. Update registration
-          await prisma.registration.update({
-            where: { id: registrationId },
-            data: { status: 'APPROVED', paidAmount: rewardAmount },
-          });
+          if (result.userTelegramId) {
+            const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
+            notifyUserPaidRepostApproved(
+              result.userTelegramId,
+              result.rewardAmount,
+              result.eventTitle,
+            ).catch(console.error);
+          }
 
-          // 3. Update campaign progress
-          const updatedEvent = await prisma.event.update({
-            where: { id: registration.eventId },
-            data: { repostsFilled: { increment: 1 } },
-          });
-
-          // 4. Check if campaign completed
-          if (updatedEvent.repostsNeeded && updatedEvent.repostsFilled >= updatedEvent.repostsNeeded) {
-            await prisma.event.update({
-              where: { id: registration.eventId },
-              data: { campaignStatus: 'completed', isActive: false },
-            });
+          if (result.campaignCompleted) {
             const { notifyOrgCampaignCompleted } = await import('@/lib/notify');
-            notifyOrgCampaignCompleted(callerTgId, eventTitle).catch(console.error);
+            notifyOrgCampaignCompleted(callerTgId, result.eventTitle).catch(console.error);
           }
-        } else {
-          await prisma.registration.update({
-            where: { id: registrationId },
-            data: { status: 'APPROVED' },
-          });
-        }
 
-        await ctx.answerCbQuery(`✅ Одобрено! +${rewardAmount} USDT юзеру`);
-        await ctx.editMessageReplyMarkup({
-          inline_keyboard: [[{ text: `✅ ОДОБРЕНО (+${rewardAmount} USDT)`, callback_data: 'done' }]],
-        });
-
-        // Notify user
-        if (telegramId && rewardAmount > 0) {
-          const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
-          notifyUserPaidRepostApproved(telegramId, rewardAmount, eventTitle).catch(console.error);
-        }
-
-        // ── Referral bonus ──
-        if (rewardAmount > 0) {
-          try {
-            const user = await prisma.user.findUnique({ where: { id: registration.userId }, select: { id: true, referredById: true, username: true, first_name: true } });
-            if (user?.referredById) {
-              const referrer = await prisma.user.findUnique({ where: { id: user.referredById }, select: { id: true, telegram_id: true } });
-              if (referrer) {
-                const REFERRAL_PERCENT = 0.10; // 10%
-                const FIRST_REPOST_BONUS = 0.10; // 0.1 USDT
-                const commissionBonus = Math.round(rewardAmount * REFERRAL_PERCENT * 100) / 100;
-                let totalBonus = commissionBonus;
-
-                // Check if this is the user's first approved paid repost
-                const approvedCount = await prisma.registration.count({
-                  where: { userId: user.id, status: 'APPROVED', paidAmount: { gt: 0 } },
-                });
-                const isFirstRepost = approvedCount <= 1; // just approved this one
-
-                // Record commission earning
-                await prisma.referralEarning.create({
-                  data: { referrerId: referrer.id, referralId: user.id, registrationId, amount: commissionBonus, type: 'commission' },
-                });
-
-                if (isFirstRepost) {
-                  totalBonus += FIRST_REPOST_BONUS;
-                  await prisma.referralEarning.create({
-                    data: { referrerId: referrer.id, referralId: user.id, registrationId, amount: FIRST_REPOST_BONUS, type: 'first_repost' },
-                  });
-                }
-
-                // Credit referrer wallet
-                await prisma.userWallet.upsert({
-                  where: { userId: referrer.id },
-                  create: { userId: referrer.id, balance: totalBonus, totalEarned: totalBonus },
-                  update: { balance: { increment: totalBonus }, totalEarned: { increment: totalBonus } },
-                });
-
-                // Notify referrer
-                const { notifyReferrerBonus } = await import('@/lib/notify');
-                notifyReferrerBonus(
-                  referrer.telegram_id,
-                  totalBonus,
-                  user.username || user.first_name || 'Юзер',
-                  isFirstRepost,
-                ).catch(console.error);
-              }
-            }
-          } catch (refErr) {
-            console.error('[referral] bonus error:', refErr);
+          if (result.referral) {
+            const { notifyReferrerBonus } = await import('@/lib/notify');
+            notifyReferrerBonus(
+              result.referral.referrerTelegramId,
+              result.referral.amount,
+              result.referral.referralName,
+              result.referral.isFirstRepost,
+            ).catch(console.error);
           }
+        } catch (err) {
+          if (err instanceof AlreadyProcessedError) {
+            await ctx.answerCbQuery('⚠️ Уже обработано');
+            await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
+            return;
+          }
+          console.error('[paid_reg] approve error:', err);
+          await ctx.answerCbQuery('Ошибка сервера');
         }
       } else if (action === 'reject') {
-        await prisma.registration.update({
-          where: { id: registrationId },
-          data: { status: 'REJECTED' },
-        });
+        const ok = await rejectRegistration(prisma, registrationId);
+        if (!ok) {
+          await ctx.answerCbQuery('⚠️ Уже обработано');
+          await ctx.editMessageReplyMarkup({ inline_keyboard: [] });
+          return;
+        }
+
         await ctx.answerCbQuery('❌ Отклонено');
         await ctx.editMessageReplyMarkup({
           inline_keyboard: [[{ text: '❌ ОТКЛОНЕНО', callback_data: 'done' }]],
         });
 
+        const telegramId = registration.user?.telegram_id;
+        const eventTitle = registration.event?.title || 'Мероприятие';
         if (telegramId) {
           const { notifyUserPaidRepostRejected } = await import('@/lib/notify');
           notifyUserPaidRepostRejected(telegramId, eventTitle).catch(console.error);

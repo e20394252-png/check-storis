@@ -5,8 +5,42 @@ import { cryptoBotTransfer } from '@/lib/cryptobot';
 
 export const dynamic = 'force-dynamic';
 
+const MIN_WITHDRAW = 1.5;
+const TRANSFER_TIMEOUT_MS = 25_000;
+
+function isAmbiguousTransferError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return /timeout|timed out|aborted|abort|network|econnreset|econnrefused|fetch failed|socket|hang up/.test(
+    msg,
+  );
+}
+
+async function transferWithTimeout(
+  telegramUserId: bigint,
+  amount: number,
+  spendId: string,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      cryptoBotTransfer(telegramUserId, amount, spendId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('CryptoBot transfer timeout')),
+          TRANSFER_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * POST /api/wallet/withdraw — user requests a USDT withdrawal via CryptoBot Transfer
+ *
+ * Порядок: атомарно списать баланс + создать Withdrawal(pending) → transfer →
+ * completed | failed(+refund) | needs_review(без автовозврата при неясном исходе).
  */
 export async function POST(req: NextRequest) {
   try {
@@ -21,9 +55,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid user' }, { status: 400 });
     }
 
-    const { amount } = await req.json();
-    const MIN_WITHDRAW = 1.5; // CryptoBot minimum for USDT transfer
-    if (!amount || amount <= 0) {
+    const { amount: rawAmount } = await req.json();
+    const amount = typeof rawAmount === 'number' ? rawAmount : parseFloat(rawAmount);
+    if (!amount || !Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: 'Invalid amount' }, { status: 400 });
     }
     if (amount < MIN_WITHDRAW) {
@@ -43,40 +77,54 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No wallet found' }, { status: 400 });
     }
 
-    if (user.wallet.balance < amount) {
-      return NextResponse.json({ error: 'Insufficient balance' }, { status: 400 });
+    const walletId = user.wallet.id;
+
+    // 1) Атомарно резервируем: conditional decrement + pending withdrawal
+    let withdrawalId: string;
+    try {
+      withdrawalId = await prisma.$transaction(async (tx) => {
+        const reserved = await tx.$executeRaw`
+          UPDATE "UserWallet"
+          SET balance = balance - ${amount},
+              "updatedAt" = NOW()
+          WHERE id = ${walletId}
+            AND balance >= ${amount}
+        `;
+        if (Number(reserved) !== 1) {
+          throw new Error('INSUFFICIENT_BALANCE');
+        }
+
+        const withdrawal = await tx.withdrawal.create({
+          data: {
+            walletId,
+            amount,
+            status: 'pending',
+          },
+        });
+        return withdrawal.id;
+      });
+    } catch (err: any) {
+      if (err?.message === 'INSUFFICIENT_BALANCE') {
+        return NextResponse.json({ error: 'Insufficient balance' }, { status: 400 });
+      }
+      throw err;
     }
 
-    // Create withdrawal record
-    const withdrawal = await prisma.withdrawal.create({
-      data: {
-        walletId: user.wallet.id,
-        amount,
-        status: 'pending',
-      },
-    });
-
+    // 2) CryptoBot transfer (spend_id = withdrawal id)
     try {
-      // Execute CryptoBot transfer (no comment — avoids CANNOT_ATTACH_COMMENT for new users)
-      const result = await cryptoBotTransfer(
-        user.telegram_id,
-        amount,
-        withdrawal.id,
-      );
+      const result = await transferWithTimeout(user.telegram_id, amount, withdrawalId);
 
-      // Update withdrawal and wallet
       await prisma.$transaction([
         prisma.withdrawal.update({
-          where: { id: withdrawal.id },
+          where: { id: withdrawalId },
           data: {
             status: 'completed',
             transferId: String(result.transfer_id),
           },
         }),
         prisma.userWallet.update({
-          where: { id: user.wallet.id },
+          where: { id: walletId },
           data: {
-            balance: { decrement: amount },
             totalPaid: { increment: amount },
           },
         }),
@@ -88,18 +136,42 @@ export async function POST(req: NextRequest) {
         amount,
       });
     } catch (transferErr: any) {
-      // Transfer failed — mark withdrawal as failed
-      await prisma.withdrawal.update({
-        where: { id: withdrawal.id },
-        data: {
-          status: 'failed',
-          error: transferErr.message || 'Transfer failed',
-        },
-      });
+      const errMsg = transferErr?.message || 'Transfer failed';
 
-      // Check for specific CryptoBot errors
-      const errMsg = transferErr.message || '';
-      if (errMsg.includes('USER_NOT_FOUND') || errMsg.includes('not found')) {
+      if (isAmbiguousTransferError(transferErr)) {
+        // Неясный исход — не возвращаем баланс автоматически
+        await prisma.withdrawal.update({
+          where: { id: withdrawalId },
+          data: {
+            status: 'needs_review',
+            error: errMsg,
+          },
+        });
+        return NextResponse.json({
+          error: 'Вывод принят, но подтверждение от CryptoBot не получено. Средства зарезервированы — обратитесь к администратору @andrewsochy.',
+          code: 'NEEDS_REVIEW',
+          withdrawalId,
+        }, { status: 202 });
+      }
+
+      // Явный сбой — возвращаем баланс
+      await prisma.$transaction([
+        prisma.withdrawal.update({
+          where: { id: withdrawalId },
+          data: {
+            status: 'failed',
+            error: errMsg,
+          },
+        }),
+        prisma.userWallet.update({
+          where: { id: walletId },
+          data: {
+            balance: { increment: amount },
+          },
+        }),
+      ]);
+
+      if (errMsg.includes('USER_NOT_FOUND') || errMsg.toLowerCase().includes('not found')) {
         return NextResponse.json({
           error: 'Для вывода средств необходимо активировать @CryptoBot в Telegram. Нажмите Start в боте @CryptoBot и попробуйте снова.',
           code: 'CRYPTOBOT_NOT_ACTIVATED',

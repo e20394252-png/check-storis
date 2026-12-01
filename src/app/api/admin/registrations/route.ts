@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getPrisma } from '@/lib/prisma';
 import { getSession } from '@/lib/admin-session';
 import { notifyRegistrationApproved, notifyRegistrationRejected } from '@/lib/notify';
+import {
+  AlreadyProcessedError,
+  approvePaidRegistration,
+  approveStandardRegistration,
+  rejectRegistration,
+} from '@/lib/paid-repost';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,125 +76,78 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  const newStatus = action === 'approve' ? 'APPROVED' : 'REJECTED';
-
-  // === Paid repost logic ===
-  if (action === 'approve' && reg.event?.isPaidRepost && reg.event?.repostRewardUsdt) {
-    const rewardAmount = reg.event.repostRewardUsdt;
-
-    // 1. Upsert user wallet and credit reward
-    await prisma.userWallet.upsert({
-      where: { userId: reg.userId },
-      create: {
-        userId: reg.userId,
-        balance: rewardAmount,
-        totalEarned: rewardAmount,
-      },
-      update: {
-        balance: { increment: rewardAmount },
-        totalEarned: { increment: rewardAmount },
-      },
-    });
-
-    // 2. Update registration with paid amount
-    await prisma.registration.update({
-      where: { id: registrationId },
-      data: { status: newStatus, adminNote: adminNote || null, paidAmount: rewardAmount },
-    });
-
-    // 3. Increment repostsFilled and check if campaign is complete
-    const updatedEvent = await prisma.event.update({
-      where: { id: reg.eventId },
-      data: { repostsFilled: { increment: 1 } },
-    });
-
-    if (updatedEvent.repostsNeeded && updatedEvent.repostsFilled >= updatedEvent.repostsNeeded) {
-      await prisma.event.update({
-        where: { id: reg.eventId },
-        data: { campaignStatus: 'completed', isActive: false },
-      });
-
-      // Notify org that campaign is complete
-      const orgTelegramId = reg.event?.organizer?.telegram_id || (
-        reg.event?.organizerId
-          ? (await prisma.organizer.findUnique({ where: { id: reg.event.organizerId } }))?.telegram_id
-          : null
-      );
-      if (orgTelegramId) {
-        const { notifyOrgCampaignCompleted } = await import('@/lib/notify');
-        notifyOrgCampaignCompleted(orgTelegramId, reg.event.title).catch(console.error);
-      }
+  // === Reject (атомарно только из PENDING) ===
+  if (action === 'reject') {
+    const ok = await rejectRegistration(prisma, registrationId, adminNote);
+    if (!ok) {
+      return NextResponse.json({ error: 'Already processed', code: 'ALREADY_PROCESSED' }, { status: 409 });
     }
 
-    // 4. Notify user about payment
     const telegramId = reg.user?.telegram_id;
+    const eventTitle = reg.event?.title || 'Мероприятие';
+    const username = reg.user?.username;
+
     if (telegramId) {
-      const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
-      notifyUserPaidRepostApproved(telegramId, rewardAmount, reg.event.title).catch(console.error);
-    }
-
-    // 5. Referral bonus
-    try {
-      const user = await prisma.user.findUnique({
-        where: { id: reg.userId },
-        select: { id: true, referredById: true, username: true, first_name: true },
-      });
-      if (user?.referredById) {
-        const referrer = await prisma.user.findUnique({
-          where: { id: user.referredById },
-          select: { id: true, telegram_id: true },
-        });
-        if (referrer) {
-          const REFERRAL_PERCENT = 0.10;
-          const FIRST_REPOST_BONUS = 0.10;
-          const commissionBonus = Math.round(rewardAmount * REFERRAL_PERCENT * 100) / 100;
-          let totalBonus = commissionBonus;
-
-          const approvedCount = await prisma.registration.count({
-            where: { userId: user.id, status: 'APPROVED', paidAmount: { gt: 0 } },
-          });
-          const isFirstRepost = approvedCount <= 1;
-
-          await prisma.referralEarning.create({
-            data: { referrerId: referrer.id, referralId: user.id, registrationId, amount: commissionBonus, type: 'commission' },
-          });
-
-          if (isFirstRepost) {
-            totalBonus += FIRST_REPOST_BONUS;
-            await prisma.referralEarning.create({
-              data: { referrerId: referrer.id, referralId: user.id, registrationId, amount: FIRST_REPOST_BONUS, type: 'first_repost' },
-            });
-          }
-
-          await prisma.userWallet.upsert({
-            where: { userId: referrer.id },
-            create: { userId: referrer.id, balance: totalBonus, totalEarned: totalBonus },
-            update: { balance: { increment: totalBonus }, totalEarned: { increment: totalBonus } },
-          });
-
-          const { notifyReferrerBonus } = await import('@/lib/notify');
-          notifyReferrerBonus(
-            referrer.telegram_id,
-            totalBonus,
-            user.username || user.first_name || 'Юзер',
-            isFirstRepost,
-          ).catch(console.error);
-        }
+      if (reg.event?.isPaidRepost) {
+        const { notifyUserPaidRepostRejected } = await import('@/lib/notify');
+        notifyUserPaidRepostRejected(telegramId, eventTitle).catch(console.error);
+      } else {
+        notifyRegistrationRejected(telegramId, eventTitle, adminNote, username).catch(console.error);
       }
-    } catch (refErr) {
-      console.error('[referral] bonus error:', refErr);
     }
 
-    return NextResponse.json({ success: true, status: newStatus, paidAmount: rewardAmount });
+    return NextResponse.json({ success: true, status: 'REJECTED' });
   }
 
-  // === Standard (non-paid) logic ===
-  await prisma.registration.update({
-    where: { id: registrationId },
-    data: { status: newStatus, adminNote: adminNote || null },
-  });
+  // === Approve paid ===
+  if (reg.event?.isPaidRepost && reg.event?.repostRewardUsdt) {
+    try {
+      const result = await approvePaidRegistration(prisma, registrationId, adminNote);
 
-  // Уведомление пользователю
+      if (result.userTelegramId) {
+        const { notifyUserPaidRepostApproved } = await import('@/lib/notify');
+        notifyUserPaidRepostApproved(
+          result.userTelegramId,
+          result.rewardAmount,
+          result.eventTitle,
+        ).catch(console.error);
+      }
+
+      if (result.campaignCompleted && result.orgTelegramId) {
+        const { notifyOrgCampaignCompleted } = await import('@/lib/notify');
+        notifyOrgCampaignCompleted(result.orgTelegramId, result.eventTitle).catch(console.error);
+      }
+
+      if (result.referral) {
+        const { notifyReferrerBonus } = await import('@/lib/notify');
+        notifyReferrerBonus(
+          result.referral.referrerTelegramId,
+          result.referral.amount,
+          result.referral.referralName,
+          result.referral.isFirstRepost,
+        ).catch(console.error);
+      }
+
+      return NextResponse.json({
+        success: true,
+        status: 'APPROVED',
+        paidAmount: result.rewardAmount,
+      });
+    } catch (err) {
+      if (err instanceof AlreadyProcessedError) {
+        return NextResponse.json({ error: 'Already processed', code: 'ALREADY_PROCESSED' }, { status: 409 });
+      }
+      console.error('[admin/registrations] paid approve error:', err);
+      return NextResponse.json({ error: 'Approve failed' }, { status: 500 });
+    }
+  }
+
+  // === Approve standard (non-paid) ===
+  const ok = await approveStandardRegistration(prisma, registrationId, adminNote);
+  if (!ok) {
+    return NextResponse.json({ error: 'Already processed', code: 'ALREADY_PROCESSED' }, { status: 409 });
+  }
+
   const telegramId = reg.user?.telegram_id;
   const username = reg.user?.username;
   const eventTitle = reg.event?.title || 'Мероприятие';
@@ -198,12 +157,8 @@ export async function PATCH(req: NextRequest) {
   const eventLoc = reg.event?.location;
 
   if (telegramId) {
-    if (action === 'approve') {
-      notifyRegistrationApproved(telegramId, eventTitle, eventDate, eventLoc, username).catch(console.error);
-    } else {
-      notifyRegistrationRejected(telegramId, eventTitle, adminNote, username).catch(console.error);
-    }
+    notifyRegistrationApproved(telegramId, eventTitle, eventDate, eventLoc, username).catch(console.error);
   }
 
-  return NextResponse.json({ success: true, status: newStatus });
+  return NextResponse.json({ success: true, status: 'APPROVED' });
 }
