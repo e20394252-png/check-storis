@@ -663,8 +663,11 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
   const [date, setDate] = useState(event?.date ? new Date(event.date).toISOString().slice(0,16) : '');
   const [loc, setLoc] = useState(event?.location || '');
   const [url, setUrl] = useState(event?.repostUrl || '');
-  const [price, setPrice] = useState(event?.price?.toString() || '');
-  const [discountPrice, setDiscountPrice] = useState(event?.discountPrice?.toString() || '');
+  const [price, setPrice] = useState(event?.price != null ? String(event.price) : '');
+  const [discountPrice, setDiscountPrice] = useState(event?.discountPrice != null ? String(event.discountPrice) : '');
+  const [showPricing, setShowPricing] = useState(
+    () => event?.price != null || event?.discountPrice != null,
+  );
   const [active, setActive] = useState(event?.isActive !== false);
   const [img, setImg] = useState(event?.imageUrl || '');
   // Paid repost
@@ -696,8 +699,8 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
       if (!res.ok) { setParseError(data.error || `Ошибка ${res.status}`); setParsing(false); return; }
       if (data.title) setTitle(data.title);
       if (data.description) setDesc(data.description);
-      if (data.price) setPrice(String(data.price));
-      if (data.discountPrice) setDiscountPrice(String(data.discountPrice));
+      if (data.price) { setPrice(String(data.price)); setShowPricing(true); }
+      if (data.discountPrice) { setDiscountPrice(String(data.discountPrice)); setShowPricing(true); }
       if (data.date) setDate(data.date.slice(0, 16));
       if (data.location) setLoc(data.location);
       if (data.imageUrl) setImg(data.imageUrl);
@@ -729,7 +732,8 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
 
   const submit = () => onSave({
     title, description:desc||null, date:date||null, location:loc||null, repostUrl:url||null, isActive:active, imageUrl:img||null,
-    price: price ? Number(price) : null, discountPrice: discountPrice ? Number(discountPrice) : null,
+    price: showPricing && price !== '' ? Number(price) : null,
+    discountPrice: showPricing && discountPrice !== '' ? Number(discountPrice) : null,
     isPaidRepost,
     payoutMode: isPaidRepost ? payoutMode : 'fixed',
     repostRewardUsdt: isPaidRepost && payoutMode === 'fixed' && rewardUsdt ? Number(rewardUsdt) : null,
@@ -797,13 +801,61 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
           <label className="cs-field-label">Место</label>
           <input value={loc} onChange={e=>setLoc(e.target.value)} style={inp} placeholder="Адрес или название" />
         </div>
-        <div>
-          <label className="cs-field-label" style={{ color:gold }}>Цена (₽) *</label>
-          <input type="number" value={price} onChange={e=>setPrice(e.target.value)} style={inp} placeholder="5000" required />
-        </div>
-        <div>
-          <label className="cs-field-label" style={{ color:gold }}>Цена со скидкой (₽) *</label>
-          <input type="number" value={discountPrice} onChange={e=>setDiscountPrice(e.target.value)} style={inp} placeholder="3000" required />
+        <div style={{ gridColumn:'1/-1' }}>
+          {!showPricing ? (
+            <button
+              type="button"
+              onClick={() => setShowPricing(true)}
+              style={{
+                width: '100%',
+                padding: '12px 14px',
+                borderRadius: 10,
+                border: '1px dashed var(--border-subtle)',
+                background: 'transparent',
+                color: 'var(--accent-primary, var(--accent-gold))',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              + Добавить цену и скидку
+            </button>
+          ) : (
+            <div
+              style={{
+                padding: '14px 16px',
+                borderRadius: 12,
+                border: '1px solid var(--border-subtle)',
+                background: 'rgba(47, 73, 209, 0.06)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: muted, letterSpacing: '0.04em' }}>ЦЕНА И СКИДКА</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPricing(false);
+                    setPrice('');
+                    setDiscountPrice('');
+                  }}
+                  style={{ fontSize: 12, color: muted, background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  Скрыть и очистить
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div>
+                  <label className="cs-field-label">Цена (₽)</label>
+                  <input type="number" value={price} onChange={e=>setPrice(e.target.value)} style={inp} placeholder="5000" />
+                </div>
+                <div>
+                  <label className="cs-field-label">Цена со скидкой (₽)</label>
+                  <input type="number" value={discountPrice} onChange={e=>setDiscountPrice(e.target.value)} style={inp} placeholder="3000" />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         <div style={{ gridColumn:'1/-1' }}>
           <label className="cs-field-label" style={{ color:gold }}>Ссылка на публикацию</label>

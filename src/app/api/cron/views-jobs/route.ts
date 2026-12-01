@@ -5,8 +5,9 @@ import { processViewsJobs } from '@/lib/views-reminders';
 export const dynamic = 'force-dynamic';
 
 /**
+ * Ручной запасной endpoint (основной тик — instrumentation / views-scheduler раз в 15м).
  * GET/POST /api/cron/views-jobs?key=ADMIN_SECRET|CRON_SECRET
- * Напоминания о втором скрине + EXPIRED по окну.
+ * или заголовок x-cron-key.
  */
 async function run(req: NextRequest) {
   const key = req.nextUrl.searchParams.get('key') || req.headers.get('x-cron-key');
