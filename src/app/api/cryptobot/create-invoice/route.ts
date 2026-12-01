@@ -16,7 +16,7 @@ export async function POST(req: NextRequest) {
   if (me.status !== 'APPROVED') return NextResponse.json({ error: 'Not approved' }, { status: 403 });
 
   try {
-    const { eventId, additionalSlots } = await req.json();
+    const { eventId, additionalSlots, additionalBudget } = await req.json();
     if (!eventId) return NextResponse.json({ error: 'eventId required' }, { status: 400 });
 
     const prisma = getPrisma();
@@ -32,9 +32,16 @@ export async function POST(req: NextRequest) {
     // Calculate amount to pay
     let amountUsdt: number;
     let description: string;
+    let payloadExtra: Record<string, unknown> = { additionalSlots: additionalSlots || 0 };
 
-    if (additionalSlots && additionalSlots > 0) {
-      // Докупка дополнительных слотов
+    if (additionalBudget && Number(additionalBudget) > 0) {
+      // Докупка бюджета (режим views или произвольное пополнение)
+      const extraBudget = Math.round(Number(additionalBudget) * 100) / 100;
+      amountUsdt = Math.round(extraBudget * 1.2 * 100) / 100;
+      description = `Доплата бюджета ${extraBudget} USDT (+20%) для "${event.title}"`;
+      payloadExtra = { additionalBudget: extraBudget };
+    } else if (additionalSlots && additionalSlots > 0) {
+      // Докупка дополнительных слотов (fixed)
       const extraBudget = (event.repostRewardUsdt || 0) * additionalSlots;
       const extraTotal = Math.round(extraBudget * 1.2 * 100) / 100; // +20% commission
       amountUsdt = extraTotal;
@@ -48,7 +55,10 @@ export async function POST(req: NextRequest) {
       if (amountUsdt <= 0) {
         return NextResponse.json({ error: 'Campaign total is 0' }, { status: 400 });
       }
-      description = `Оплата кампании "${event.title}" (${event.repostsNeeded} сторис)`;
+      description =
+        event.payoutMode === 'views'
+          ? `Оплата кампании по охвату "${event.title}" (бюджет ${event.campaignBudget} USDT + 20%)`
+          : `Оплата кампании "${event.title}" (${event.repostsNeeded} сторис)`;
     }
 
     const invoice = await createInvoice({
@@ -57,7 +67,7 @@ export async function POST(req: NextRequest) {
       payload: JSON.stringify({
         eventId: event.id,
         organizerId: me.id,
-        additionalSlots: additionalSlots || 0,
+        ...payloadExtra,
       }),
       paidBtnUrl: getAdminUrl(),
     });
@@ -67,7 +77,7 @@ export async function POST(req: NextRequest) {
       invoiceId: String(invoice.invoice_id),
       invoiceUrl: invoice.bot_invoice_url,
     };
-    if (!additionalSlots) {
+    if (!additionalSlots && !additionalBudget) {
       updateData.campaignStatus = 'pending_payment';
     }
 

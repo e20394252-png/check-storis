@@ -422,3 +422,123 @@ export async function notifyReferrerBonus(
     }
   );
 }
+
+// ── Views-based payout notifications ──
+
+export async function notifyViewsReminder(
+  telegramId: bigint,
+  eventTitle: string,
+  hoursLeft: number,
+  appUrl: string,
+) {
+  await sendMessage(
+    telegramId,
+    `⏰ <b>Пора прислать скрин просмотров</b>\n\n` +
+      `📅 ${escapeHtml(eventTitle)}\n` +
+      `Осталось ~${hoursLeft} ч до конца окна.\n\n` +
+      `Откройте приложение и загрузите скрин списка просмотров вашей сторис — по нему начислим выплату.`,
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: '📱 Открыть приложение', web_app: { url: appUrl } }]],
+      },
+    },
+  );
+}
+
+export async function notifyViewsExpired(telegramId: bigint, eventTitle: string) {
+  await sendMessage(
+    telegramId,
+    `⌛ <b>Окно для скрина просмотров закрыто</b>\n\n` +
+      `📅 ${escapeHtml(eventTitle)}\n` +
+      `Второй скрин не получен вовремя — выплата не начисляется.`,
+  );
+}
+
+export async function notifyViewsParticipationAccepted(
+  telegramId: bigint,
+  eventTitle: string,
+  reminderHours: number,
+) {
+  await sendMessage(
+    telegramId,
+    `✅ <b>Репост принят</b>\n\n` +
+      `📅 ${escapeHtml(eventTitle)}\n` +
+      `Выплата будет после скрина с просмотрами.\n` +
+      `Напомним примерно через ${reminderHours} ч.`,
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: '📱 Открыть приложение', web_app: { url: getAppUrl() } }]],
+      },
+    },
+  );
+}
+
+export async function notifyViewsPayoutApproved(
+  telegramId: bigint,
+  amount: number,
+  views: number,
+  eventTitle: string,
+) {
+  await sendMessage(
+    telegramId,
+    `💸 <b>Начислено ${amount.toFixed(2)} USDT</b>\n\n` +
+      `📅 ${escapeHtml(eventTitle)}\n` +
+      `👁 Просмотры: ${views}\n` +
+      (amount > 0 ? `Сумма на балансе в приложении.` : `По корзине охвата выплата 0 USDT.`),
+    {
+      reply_markup: {
+        inline_keyboard: [[{ text: '📱 Проверить баланс', web_app: { url: getAppUrl() } }]],
+      },
+    },
+  );
+}
+
+/** Карточка модератору: скрин просмотров + OCR + кнопки */
+export async function notifyOrgViewsModeration(params: {
+  orgTelegramId: bigint;
+  registrationId: string;
+  displayName: string;
+  username?: string | null;
+  eventTitle: string;
+  viewsDetected: number | null;
+  estimatedPayout: number;
+  suspicious: boolean;
+  viewsProofUrl: string;
+}) {
+  const uname = params.username ? `@${escapeHtml(params.username)}` : '';
+  const viewsLine =
+    params.viewsDetected != null
+      ? `👁 Распознано: <b>${params.viewsDetected}</b> ≈ ${params.estimatedPayout.toFixed(2)} USDT`
+      : `👁 Число просмотров <b>не распознано</b> — введите вручную в админке`;
+  const sus = params.suspicious ? `\n⚠️ Подозрительный скачок охвата` : '';
+
+  const caption =
+    `🖼 <b>Скрин просмотров</b>\n\n` +
+    `👤 ${escapeHtml(params.displayName)} ${uname}\n` +
+    `📅 ${escapeHtml(params.eventTitle)}\n` +
+    `${viewsLine}${sus}`;
+
+  const buttons: { text: string; callback_data: string }[][] = [];
+  if (params.viewsDetected != null) {
+    buttons.push([
+      {
+        text: `✅ Одобрить (${params.viewsDetected} = ${params.estimatedPayout.toFixed(2)} USDT)`,
+        callback_data: `views_reg:approve:${params.registrationId}:${params.viewsDetected}`,
+      },
+    ]);
+  }
+  buttons.push([
+    { text: '✏️ В админке', callback_data: `views_reg:admin:${params.registrationId}` },
+    { text: '❌ Отклонить', callback_data: `views_reg:reject:${params.registrationId}` },
+  ]);
+
+  if (params.viewsProofUrl.startsWith('data:')) {
+    await sendPhoto(params.orgTelegramId, params.viewsProofUrl, caption, {
+      inline_keyboard: buttons,
+    });
+  } else {
+    await sendMessage(params.orgTelegramId, caption + `\n\n<a href="${getAdminUrl()}">Открыть админку</a>`, {
+      reply_markup: { inline_keyboard: buttons },
+    });
+  }
+}

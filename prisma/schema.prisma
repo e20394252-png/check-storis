@@ -21,6 +21,7 @@ model User {
   referrals     User[]   @relation("Referrals")
   registrations Registration[]
   wallet        UserWallet?
+  viewSamples   UserViewSample[]
 }
 
 model Organizer {
@@ -64,15 +65,24 @@ model Event {
 
   // === Платный репост ===
   isPaidRepost     Boolean  @default(false)
-  repostRewardUsdt Float?                     // оплата за 1 репост (USDT)
-  repostsNeeded    Int?                       // сколько репостов нужно
-  repostsFilled    Int      @default(0)       // сколько уже одобрено
-  campaignBudget   Float?                     // бюджет без комиссии (USDT)
+  /// 'fixed' = фикс за репост (legacy); 'views' = только по охвату (скрин просмотров)
+  payoutMode       String   @default("fixed")
+  repostRewardUsdt Float?                     // фикс за 1 репост (USDT), только payoutMode=fixed
+  repostsNeeded    Int?                       // сколько репостов нужно / мягкий лимит слотов
+  repostsFilled    Int      @default(0)       // сколько уже одобрено (participation или payout)
+  campaignBudget   Float?                     // бюджет выплат без комиссии (USDT)
   campaignTotal    Float?                     // бюджет + 20% комиссия (USDT)
   campaignStatus   String?                    // null | 'draft' | 'pending_payment' | 'active' | 'paused' | 'completed'
   invoiceId        String?                    // CryptoBot Invoice ID
   invoiceUrl       String?                    // URL для оплаты
   referralPaidUsdt Float    @default(0)       // сколько рефералки уже выплачено из комиссии 20%
+  rewardsPaidUsdt  Float    @default(0)       // сумма выплат участникам (для контроля бюджета views)
+  viewsBucketsJson String?  @db.Text          // JSON корзин охвата
+  viewsPayoutCapUsdt Float?                   // потолок USDT за один репост
+  viewsPerThousandUsdt Float?                 // ставка за 1000 просмотров (верхняя корзина)
+  viewsReminderHours Float?                   // через сколько часов напоминать (default 18)
+  viewsWindowMaxHours Float?                  // окно приёма 2-го скрина (default 26)
+  viewsAutoPayout  Boolean  @default(false)   // авто-выплата по OCR для этой кампании
 
   organizer       Organizer?       @relation(fields: [organizerId], references: [id])
   registrations   Registration[]
@@ -87,20 +97,52 @@ model Registration {
   proofUrl  String?
   storyUrl  String?
   adminNote String?
-  paidAmount Float?            // USDT начислено юзеру (null = бесплатное)
+  paidAmount Float?            // USDT начислено юзеру (null = ещё не платили)
+  // === Охват / второй скрин ===
+  proofAcceptedAt    DateTime?
+  viewsProofUrl      String?   @db.Text
+  viewsSubmittedAt   DateTime?
+  viewsDetected      Int?      // OCR
+  viewsFinal         Int?      // подтверждено модератором / авто
+  viewsReminderSentAt DateTime?
+  viewsSuspicious    Boolean   @default(false)
   createdAt DateTime           @default(now())
   updatedAt DateTime           @updatedAt
 
   user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
   event Event @relation(fields: [eventId], references: [id])
+  viewSamples UserViewSample[]
 
   @@unique([userId, eventId])
 }
 
 enum RegistrationStatus {
   PENDING
+  AWAITING_VIEWS
+  VIEWS_PENDING
   APPROVED
   REJECTED
+  EXPIRED
+}
+
+/// История охвата участника (для флага резких скачков)
+model UserViewSample {
+  id             String   @id @default(uuid())
+  userId         String
+  registrationId String?
+  eventId        String?
+  views          Int
+  createdAt      DateTime @default(now())
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  registration Registration? @relation(fields: [registrationId], references: [id], onDelete: SetNull)
+}
+
+/// Глобальные флаги (ключ-значение), напр. views_auto_payout=true
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
 }
 
 model PaymentRequest {

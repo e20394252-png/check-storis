@@ -39,7 +39,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    let parsed: { eventId?: string; organizerId?: string; additionalSlots?: number };
+    let parsed: {
+      eventId?: string;
+      organizerId?: string;
+      additionalSlots?: number;
+      additionalBudget?: number;
+    };
     try {
       parsed = JSON.parse(invoice.payload);
     } catch {
@@ -47,7 +52,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const { eventId, organizerId, additionalSlots } = parsed;
+    const { eventId, organizerId, additionalSlots, additionalBudget } = parsed;
     const paidAmount = parseFloat(invoice.amount);
 
     const prisma = getPrisma();
@@ -83,7 +88,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    if (additionalSlots && additionalSlots > 0) {
+    if (additionalBudget && additionalBudget > 0) {
+      const add = Math.round(Number(additionalBudget) * 100) / 100;
+      const newBudget = Math.round(((event.campaignBudget || 0) + add) * 100) / 100;
+      const newTotal = Math.round(newBudget * 1.2 * 100) / 100;
+      await prisma.event.update({
+        where: { id: eventId },
+        data: {
+          campaignBudget: newBudget,
+          campaignTotal: newTotal,
+          campaignStatus: 'active',
+          isActive: true,
+        },
+      });
+    } else if (additionalSlots && additionalSlots > 0) {
       const newRepostsNeeded = (event.repostsNeeded || 0) + additionalSlots;
       const newBudget = (event.repostRewardUsdt || 0) * newRepostsNeeded;
       const newTotal = Math.round(newBudget * 1.2 * 100) / 100;

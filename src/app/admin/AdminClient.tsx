@@ -2,8 +2,8 @@
 import { useEffect, useState, useRef } from 'react';
 
 type Org = { id: string; first_name?: string|null; username?: string|null; status: string; isSuperAdmin: boolean };
-type Ev = { id: string; title: string; description?: string|null; date?: string|null; location?: string|null; repostUrl?: string|null; imageUrl?: string|null; price?: number|null; discountPrice?: number|null; isActive: boolean; isFeatured?: boolean; isPaidRepost?: boolean; repostRewardUsdt?: number|null; repostsNeeded?: number|null; repostsFilled?: number; campaignBudget?: number|null; campaignTotal?: number|null; campaignStatus?: string|null; invoiceUrl?: string|null; _count?: { registrations: number } };
-type Reg = { id: string; status: string; proofUrl?: string|null; storyUrl?: string|null; adminNote?: string|null; paidAmount?: number|null; createdAt: string; updatedAt: string; user: { first_name?: string|null; username?: string|null }; event: { id?: string; title?: string|null; isPaidRepost?: boolean; repostRewardUsdt?: number|null } };
+type Ev = { id: string; title: string; description?: string|null; date?: string|null; location?: string|null; repostUrl?: string|null; imageUrl?: string|null; price?: number|null; discountPrice?: number|null; isActive: boolean; isFeatured?: boolean; isPaidRepost?: boolean; payoutMode?: string|null; repostRewardUsdt?: number|null; repostsNeeded?: number|null; repostsFilled?: number; campaignBudget?: number|null; campaignTotal?: number|null; campaignStatus?: string|null; invoiceUrl?: string|null; viewsAutoPayout?: boolean; viewsPayoutCapUsdt?: number|null; viewsPerThousandUsdt?: number|null; rewardsPaidUsdt?: number|null; _count?: { registrations: number } };
+type Reg = { id: string; status: string; proofUrl?: string|null; storyUrl?: string|null; adminNote?: string|null; paidAmount?: number|null; viewsProofUrl?: string|null; viewsDetected?: number|null; viewsFinal?: number|null; viewsSuspicious?: boolean; estimatedPayout?: number|null; createdAt: string; updatedAt: string; user: { first_name?: string|null; username?: string|null }; event: { id?: string; title?: string|null; isPaidRepost?: boolean; payoutMode?: string|null; repostRewardUsdt?: number|null } };
 type OrgItem = { id: string; telegram_id: string; first_name?: string|null; username?: string|null; login?: string|null; photo_url?: string|null; status: string; isSuperAdmin: boolean; createdAt: string; _count?: { events: number } };
 type RefUser = { id: string; telegram_id: string; username?: string|null; first_name?: string|null; referralCode?: string|null; referredById?: string|null; referredByName?: string|null; createdAt: string; referralsCount: number; referrals: { id: string; telegram_id: string; username?: string|null; first_name?: string|null; createdAt: string }[]; walletBalance: number; walletTotalEarned: number };
 type RefEarning = { id: string; referrerId: string; referrerName: string; referralId: string; referralName: string; amount: number; type: string; createdAt: string };
@@ -96,8 +96,10 @@ export default function AdminClient({ organizer, onLogout }: { organizer: Org; o
   };
   useEffect(() => { load(); }, []);
 
-  const pending = regs.filter(r => r.status === 'PENDING');
+  const pending = regs.filter(r => r.status === 'PENDING' || r.status === 'VIEWS_PENDING');
   const approved = regs.filter(r => r.status === 'APPROVED');
+  const [viewsAutoGlobal, setViewsAutoGlobal] = useState(false);
+  const [viewsEdit, setViewsEdit] = useState('');
   const rejected = regs.filter(r => r.status === 'REJECTED');
   const pendingOrgs = orgs.filter(o => o.status === 'PENDING');
   const pendingFiltered = pending.filter(r => !pendingEventFilter || r.event?.id === pendingEventFilter);
@@ -106,12 +108,22 @@ export default function AdminClient({ organizer, onLogout }: { organizer: Org; o
   const activeEventsHome = events.filter(ev => !ev.date || nowTs - new Date(ev.date).getTime() < DAY_MS);
   const pendingCountForEvent = (evId: string) => pending.filter(r => r.event?.id === evId).length;
 
-  const review = async (id: string, action: string, note?: string) => {
+  const review = async (id: string, action: string, note?: string, views?: number) => {
     setBusy(id);
-    await fetch('/api/admin/registrations', { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ registrationId:id, action, adminNote: note }) });
-    showToast(action === 'approve' ? '✅ Заявка одобрена' : '❌ Заявка отклонена');
-    await load(); setBusy('');
+    const body: Record<string, unknown> = { registrationId: id, action, adminNote: note };
+    if (views != null) body.views = views;
+    await fetch('/api/admin/registrations', { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    showToast(action === 'reject' ? '❌ Заявка отклонена' : '✅ Готово');
+    await load(); setBusy(''); setViewsEdit('');
   };
+
+  useEffect(() => {
+    if (!organizer.isSuperAdmin) return;
+    fetch('/api/admin/views-settings', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((d) => { if (typeof d.globalAutoPayout === 'boolean') setViewsAutoGlobal(d.globalAutoPayout); })
+      .catch(() => {});
+  }, [organizer.isSuperAdmin]);
 
   const saveEvent = async (form: Record<string,any>) => {
     setBusy('save');
@@ -264,7 +276,34 @@ export default function AdminClient({ organizer, onLogout }: { organizer: Org; o
             {organizer.isSuperAdmin && <TabBtn id="organizers" label="👥 Организаторы" count={pendingOrgs.length} />}
             {organizer.isSuperAdmin && <TabBtn id="referrals" label="🔗 Рефералы" />}
             {organizer.isSuperAdmin && <TabBtn id="cryptobot" label="💳 CryptoBot" />}
+            {organizer.isSuperAdmin && <TabBtn id="viewsauto" label="👁 Авто-охваты" />}
             <p style={{ width: '100%', fontSize: 12, color: muted, marginTop: 12 }}>Классический UI v1: design/legacy/ui-v1/</p>
+          </div>
+        )}
+
+        {tab === 'viewsauto' && organizer.isSuperAdmin && (
+          <div style={{ background: card, border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20, maxWidth: 480 }}>
+            <div style={{ fontWeight: 700, marginBottom: 8 }}>Выплаты по охвату — режим</div>
+            <p style={{ fontSize: 13, color: muted, marginBottom: 16 }}>
+              По умолчанию все заявки на ручной проверке. Автомат платит по OCR, но подозрительные и нераспознанные всё равно идут модератору.
+            </p>
+            <button
+              type="button"
+              className="cs-btn-xl warm-btn-primary"
+              onClick={async () => {
+                const next = !viewsAutoGlobal;
+                const res = await fetch('/api/admin/views-settings', {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ globalAutoPayout: next }),
+                });
+                const d = await res.json();
+                if (d.success) setViewsAutoGlobal(next);
+                showToast(next ? 'Авто ВКЛ' : 'Авто ВЫКЛ');
+              }}
+            >
+              {viewsAutoGlobal ? '🟢 Авто ВКЛ — выключить' : '🔴 Ручная проверка — включить авто'}
+            </button>
           </div>
         )}
 
@@ -285,16 +324,62 @@ export default function AdminClient({ organizer, onLogout }: { organizer: Org; o
                 <p style={{ fontSize: 13, color: muted, margin: '0 0 8px' }}>Заявка {modIndex + 1} из {pendingFiltered.length}</p>
                 <h2 style={{ margin: '0 0 4px', fontSize: 22, fontWeight: 800 }}>{r.user.first_name || '—'}{r.user.username ? ` @${r.user.username}` : ''}</h2>
                 <p style={{ fontSize: 13, color: gold, margin: '0 0 12px' }}>{r.event.title}</p>
-                {r.proofUrl && (
+                {r.status === 'VIEWS_PENDING' && r.viewsProofUrl ? (
+                  <div className="cs-mod-proof">
+                    <img src={r.viewsProofUrl} alt="Скрин просмотров" />
+                  </div>
+                ) : r.proofUrl ? (
                   <div className="cs-mod-proof">
                     <img src={r.proofUrl} alt="Скриншот репоста" />
                   </div>
-                )}
+                ) : null}
                 {r.storyUrl && <a href={r.storyUrl} target="_blank" rel="noopener noreferrer" style={{ color: gold, fontSize: 13 }}>{r.storyUrl}</a>}
+                {r.event?.payoutMode === 'views' && (
+                  <div style={{ marginTop: 10, fontSize: 13, color: muted }}>
+                    {r.status === 'PENDING' && <span>Режим охвата: принять участие без оплаты, затем ждать скрин просмотров</span>}
+                    {r.status === 'VIEWS_PENDING' && (
+                      <span>
+                        OCR: {r.viewsDetected != null ? r.viewsDetected : 'не распознано'}
+                        {r.estimatedPayout != null ? ` ≈ ${r.estimatedPayout} USDT` : ''}
+                        {r.viewsSuspicious ? ' ⚠️ скачок' : ''}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <div style={{ display:'flex', flexDirection:'column', gap:12, marginTop:16 }}>
-                  <button type="button" disabled={busy===r.id} onClick={async () => { await review(r.id, 'approve'); setModIndex(i => Math.min(i, Math.max(0, pendingFiltered.length - 2))); }} className="cs-btn-xl warm-btn-approve">
-                    {busy===r.id ? '...' : '✓ Одобрить'}
-                  </button>
+                  {r.status === 'VIEWS_PENDING' ? (
+                    <>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        <input
+                          type="number"
+                          placeholder="Просмотры"
+                          value={viewsEdit}
+                          onChange={(e) => setViewsEdit(e.target.value)}
+                          style={{ ...inp, flex: 1 }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy === r.id}
+                        onClick={async () => {
+                          const v = viewsEdit !== '' ? Number(viewsEdit) : r.viewsDetected;
+                          if (v == null || !Number.isFinite(Number(v))) {
+                            showToast('Укажите число просмотров', 'err');
+                            return;
+                          }
+                          await review(r.id, 'approve_views', undefined, Number(v));
+                          setModIndex((i) => Math.min(i, Math.max(0, pendingFiltered.length - 2)));
+                        }}
+                        className="cs-btn-xl warm-btn-approve"
+                      >
+                        {busy === r.id ? '...' : '✓ Начислить по просмотрам'}
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" disabled={busy===r.id} onClick={async () => { await review(r.id, 'approve'); setModIndex(i => Math.min(i, Math.max(0, pendingFiltered.length - 2))); }} className="cs-btn-xl warm-btn-approve">
+                      {busy===r.id ? '...' : r.event?.payoutMode === 'views' ? '✓ Принять участие (без оплаты)' : '✓ Одобрить'}
+                    </button>
+                  )}
                   <button type="button" disabled={busy===r.id} onClick={async () => { await review(r.id, 'reject'); setModIndex(i => Math.min(i, Math.max(0, pendingFiltered.length - 2))); }} className="cs-btn-xl outline" style={{ borderColor: 'rgba(199,92,92,0.4)', color: error }}>
                     {busy===r.id ? '...' : '✕ Отклонить'}
                   </button>
@@ -578,14 +663,22 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
   const [date, setDate] = useState(event?.date ? new Date(event.date).toISOString().slice(0,16) : '');
   const [loc, setLoc] = useState(event?.location || '');
   const [url, setUrl] = useState(event?.repostUrl || '');
-  const [price, setPrice] = useState(event?.price?.toString() || '');
-  const [discountPrice, setDiscountPrice] = useState(event?.discountPrice?.toString() || '');
+  const [price, setPrice] = useState(event?.price != null ? String(event.price) : '');
+  const [discountPrice, setDiscountPrice] = useState(event?.discountPrice != null ? String(event.discountPrice) : '');
+  const [showPricing, setShowPricing] = useState(
+    () => event?.price != null || event?.discountPrice != null,
+  );
   const [active, setActive] = useState(event?.isActive !== false);
   const [img, setImg] = useState(event?.imageUrl || '');
   // Paid repost
   const [isPaidRepost, setIsPaidRepost] = useState(event?.isPaidRepost || false);
+  const [payoutMode, setPayoutMode] = useState<'fixed' | 'views'>(event?.payoutMode === 'views' ? 'views' : 'fixed');
   const [rewardUsdt, setRewardUsdt] = useState(event?.repostRewardUsdt?.toString() || '');
   const [repostsNeeded, setRepostsNeeded] = useState(event?.repostsNeeded?.toString() || '');
+  const [viewsBudget, setViewsBudget] = useState(event?.campaignBudget?.toString() || '');
+  const [viewsCap, setViewsCap] = useState(event?.viewsPayoutCapUsdt?.toString() || '3');
+  const [viewsPerThousand, setViewsPerThousand] = useState(event?.viewsPerThousandUsdt?.toString() || '6');
+  const [viewsAuto, setViewsAuto] = useState(!!event?.viewsAutoPayout);
   const imgRef = useRef<HTMLInputElement>(null);
   const [parseUrl, setParseUrl] = useState('');
   const [parsing, setParsing] = useState(false);
@@ -606,8 +699,8 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
       if (!res.ok) { setParseError(data.error || `Ошибка ${res.status}`); setParsing(false); return; }
       if (data.title) setTitle(data.title);
       if (data.description) setDesc(data.description);
-      if (data.price) setPrice(String(data.price));
-      if (data.discountPrice) setDiscountPrice(String(data.discountPrice));
+      if (data.price) { setPrice(String(data.price)); setShowPricing(true); }
+      if (data.discountPrice) { setDiscountPrice(String(data.discountPrice)); setShowPricing(true); }
       if (data.date) setDate(data.date.slice(0, 16));
       if (data.location) setLoc(data.location);
       if (data.imageUrl) setImg(data.imageUrl);
@@ -637,7 +730,19 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
     setDesc(desc.substring(0, s) + wrap + desc.substring(e));
   };
 
-  const submit = () => onSave({ title, description:desc||null, date:date||null, location:loc||null, repostUrl:url||null, isActive:active, imageUrl:img||null, price: price ? Number(price) : null, discountPrice: discountPrice ? Number(discountPrice) : null, isPaidRepost, repostRewardUsdt: isPaidRepost && rewardUsdt ? Number(rewardUsdt) : null, repostsNeeded: isPaidRepost && repostsNeeded ? Number(repostsNeeded) : null });
+  const submit = () => onSave({
+    title, description:desc||null, date:date||null, location:loc||null, repostUrl:url||null, isActive:active, imageUrl:img||null,
+    price: showPricing && price !== '' ? Number(price) : null,
+    discountPrice: showPricing && discountPrice !== '' ? Number(discountPrice) : null,
+    isPaidRepost,
+    payoutMode: isPaidRepost ? payoutMode : 'fixed',
+    repostRewardUsdt: isPaidRepost && payoutMode === 'fixed' && rewardUsdt ? Number(rewardUsdt) : null,
+    repostsNeeded: isPaidRepost && repostsNeeded ? Number(repostsNeeded) : null,
+    campaignBudget: isPaidRepost && payoutMode === 'views' && viewsBudget ? Number(viewsBudget) : undefined,
+    viewsPayoutCapUsdt: isPaidRepost && payoutMode === 'views' && viewsCap ? Number(viewsCap) : null,
+    viewsPerThousandUsdt: isPaidRepost && payoutMode === 'views' && viewsPerThousand ? Number(viewsPerThousand) : null,
+    viewsAutoPayout: isPaidRepost && payoutMode === 'views' ? viewsAuto : false,
+  });
 
   return (
     <div className="cs-event-form" style={{ background:card, border:'1px solid var(--border-subtle)', borderRadius:14, padding:24 }}>
@@ -696,13 +801,61 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
           <label className="cs-field-label">Место</label>
           <input value={loc} onChange={e=>setLoc(e.target.value)} style={inp} placeholder="Адрес или название" />
         </div>
-        <div>
-          <label className="cs-field-label" style={{ color:gold }}>Цена (₽) *</label>
-          <input type="number" value={price} onChange={e=>setPrice(e.target.value)} style={inp} placeholder="5000" required />
-        </div>
-        <div>
-          <label className="cs-field-label" style={{ color:gold }}>Цена со скидкой (₽) *</label>
-          <input type="number" value={discountPrice} onChange={e=>setDiscountPrice(e.target.value)} style={inp} placeholder="3000" required />
+        <div style={{ gridColumn:'1/-1' }}>
+          {!showPricing ? (
+            <button
+              type="button"
+              onClick={() => setShowPricing(true)}
+              style={{
+                width: '100%',
+                padding: '12px 14px',
+                borderRadius: 10,
+                border: '1px dashed var(--border-subtle)',
+                background: 'transparent',
+                color: 'var(--accent-primary, var(--accent-gold))',
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              + Добавить цену и скидку
+            </button>
+          ) : (
+            <div
+              style={{
+                padding: '14px 16px',
+                borderRadius: 12,
+                border: '1px solid var(--border-subtle)',
+                background: 'rgba(47, 73, 209, 0.06)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: muted, letterSpacing: '0.04em' }}>ЦЕНА И СКИДКА</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPricing(false);
+                    setPrice('');
+                    setDiscountPrice('');
+                  }}
+                  style={{ fontSize: 12, color: muted, background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  Скрыть и очистить
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div>
+                  <label className="cs-field-label">Цена (₽)</label>
+                  <input type="number" value={price} onChange={e=>setPrice(e.target.value)} style={inp} placeholder="5000" />
+                </div>
+                <div>
+                  <label className="cs-field-label">Цена со скидкой (₽)</label>
+                  <input type="number" value={discountPrice} onChange={e=>setDiscountPrice(e.target.value)} style={inp} placeholder="3000" />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
         <div style={{ gridColumn:'1/-1' }}>
           <label className="cs-field-label" style={{ color:gold }}>Ссылка на публикацию</label>
@@ -738,29 +891,79 @@ function EventForm({ event, onSave, onCancel, saving }: { event: Ev|null; onSave
             </label>
             {isPaidRepost && (
               <div style={{ marginTop:14, display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
-                <div>
-                  <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>ОПЛАТА ЗА 1 РЕПОСТ (USDT)</label>
-                  <input type="number" step="0.01" value={rewardUsdt} onChange={e=>setRewardUsdt(e.target.value)} style={inp} placeholder="5.00" />
+                <div style={{ gridColumn:'1/-1', display:'flex', gap:10 }}>
+                  <button type="button" onClick={()=>setPayoutMode('fixed')} style={{ flex:1, padding:'10px', borderRadius:8, border:`1px solid ${payoutMode==='fixed'?warm:'var(--border-subtle)'}`, background: payoutMode==='fixed'?'rgba(212,168,83,0.12)':'transparent', color:cream, cursor:'pointer', fontWeight:600 }}>Фикс за репост</button>
+                  <button type="button" onClick={()=>setPayoutMode('views')} style={{ flex:1, padding:'10px', borderRadius:8, border:`1px solid ${payoutMode==='views'?warm:'var(--border-subtle)'}`, background: payoutMode==='views'?'rgba(212,168,83,0.12)':'transparent', color:cream, cursor:'pointer', fontWeight:600 }}>По охвату (просмотры)</button>
                 </div>
-                <div>
-                  <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>КОЛИЧЕСТВО РЕПОСТОВ</label>
-                  <input type="number" value={repostsNeeded} onChange={e=>setRepostsNeeded(e.target.value)} style={inp} placeholder="50" />
-                </div>
-                {rewardUsdt && repostsNeeded && Number(rewardUsdt) > 0 && Number(repostsNeeded) > 0 && (
-                  <div style={{ gridColumn:'1/-1', padding:'12px 16px', background:'rgba(212,168,83,0.08)', borderRadius:8, fontSize:13 }}>
-                    <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
-                      <span style={{ color:muted }}>Бюджет:</span>
-                      <span style={{ color:cream, fontWeight:600 }}>{(Number(rewardUsdt) * Number(repostsNeeded)).toFixed(2)} USDT</span>
+                {payoutMode === 'fixed' ? (
+                  <>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>ОПЛАТА ЗА 1 РЕПОСТ (USDT)</label>
+                      <input type="number" step="0.01" value={rewardUsdt} onChange={e=>setRewardUsdt(e.target.value)} style={inp} placeholder="5.00" />
                     </div>
-                    <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
-                      <span style={{ color:muted }}>Комиссия 20%:</span>
-                      <span style={{ color:warm }}>{(Number(rewardUsdt) * Number(repostsNeeded) * 0.2).toFixed(2)} USDT</span>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>КОЛИЧЕСТВО РЕПОСТОВ</label>
+                      <input type="number" value={repostsNeeded} onChange={e=>setRepostsNeeded(e.target.value)} style={inp} placeholder="50" />
                     </div>
-                    <div style={{ display:'flex', justifyContent:'space-between', borderTop:'1px solid rgba(212,168,83,0.15)', paddingTop:6, marginTop:4 }}>
-                      <span style={{ color:cream, fontWeight:700 }}>Итого к оплате:</span>
-                      <span style={{ color:warm, fontWeight:700, fontSize:15 }}>{(Number(rewardUsdt) * Number(repostsNeeded) * 1.2).toFixed(2)} USDT</span>
+                    {rewardUsdt && repostsNeeded && Number(rewardUsdt) > 0 && Number(repostsNeeded) > 0 && (
+                      <div style={{ gridColumn:'1/-1', padding:'12px 16px', background:'rgba(212,168,83,0.08)', borderRadius:8, fontSize:13 }}>
+                        <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
+                          <span style={{ color:muted }}>Бюджет:</span>
+                          <span style={{ color:cream, fontWeight:600 }}>{(Number(rewardUsdt) * Number(repostsNeeded)).toFixed(2)} USDT</span>
+                        </div>
+                        <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
+                          <span style={{ color:muted }}>Комиссия 20%:</span>
+                          <span style={{ color:warm }}>{(Number(rewardUsdt) * Number(repostsNeeded) * 0.2).toFixed(2)} USDT</span>
+                        </div>
+                        <div style={{ display:'flex', justifyContent:'space-between', borderTop:'1px solid rgba(212,168,83,0.15)', paddingTop:6, marginTop:4 }}>
+                          <span style={{ color:cream, fontWeight:700 }}>Итого к оплате:</span>
+                          <span style={{ color:warm, fontWeight:700, fontSize:15 }}>{(Number(rewardUsdt) * Number(repostsNeeded) * 1.2).toFixed(2)} USDT</span>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div style={{ gridColumn:'1/-1', fontSize:12, color:muted }}>
+                      Без базовой оплаты за репост. Выплата только по второму скрину с просмотрами. Корзины по умолчанию: &lt;20→0; 20–49→0.10; 50–99→0.25; 100+→ставка за 1000 (ниже) с потолком.
                     </div>
-                  </div>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>БЮДЖЕТ ВЫПЛАТ (USDT)</label>
+                      <input type="number" step="0.01" value={viewsBudget} onChange={e=>setViewsBudget(e.target.value)} style={inp} placeholder="50" />
+                    </div>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>ЛИМИТ УЧАСТНИКОВ (опц.)</label>
+                      <input type="number" value={repostsNeeded} onChange={e=>setRepostsNeeded(e.target.value)} style={inp} placeholder="100" />
+                    </div>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>USDT / 1000 ПРОСМОТРОВ</label>
+                      <input type="number" step="0.01" value={viewsPerThousand} onChange={e=>setViewsPerThousand(e.target.value)} style={inp} placeholder="6" />
+                    </div>
+                    <div>
+                      <label style={{ fontSize:11, color:warm, display:'block', marginBottom:6, fontWeight:600 }}>ПОТОЛОК ЗА 1 РЕПОСТ</label>
+                      <input type="number" step="0.01" value={viewsCap} onChange={e=>setViewsCap(e.target.value)} style={inp} placeholder="3" />
+                    </div>
+                    <label style={{ gridColumn:'1/-1', fontSize:13, display:'flex', alignItems:'center', gap:8, cursor:'pointer' }}>
+                      <input type="checkbox" checked={viewsAuto} onChange={e=>setViewsAuto(e.target.checked)} style={{ width:16, height:16, accentColor:warm }} />
+                      Авто-выплата по OCR для этой кампании (подозрительные — вручную)
+                    </label>
+                    {viewsBudget && Number(viewsBudget) > 0 && (
+                      <div style={{ gridColumn:'1/-1', padding:'12px 16px', background:'rgba(212,168,83,0.08)', borderRadius:8, fontSize:13 }}>
+                        <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
+                          <span style={{ color:muted }}>Бюджет выплат:</span>
+                          <span style={{ color:cream, fontWeight:600 }}>{Number(viewsBudget).toFixed(2)} USDT</span>
+                        </div>
+                        <div style={{ display:'flex', justifyContent:'space-between', marginBottom:4 }}>
+                          <span style={{ color:muted }}>Комиссия 20%:</span>
+                          <span style={{ color:warm }}>{(Number(viewsBudget) * 0.2).toFixed(2)} USDT</span>
+                        </div>
+                        <div style={{ display:'flex', justifyContent:'space-between', borderTop:'1px solid rgba(212,168,83,0.15)', paddingTop:6, marginTop:4 }}>
+                          <span style={{ color:cream, fontWeight:700 }}>Итого к оплате:</span>
+                          <span style={{ color:warm, fontWeight:700, fontSize:15 }}>{(Number(viewsBudget) * 1.2).toFixed(2)} USDT</span>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
