@@ -104,13 +104,18 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: 'Окно для скрина просмотров закрыто', code: 'EXPIRED' }, { status: 400 });
       }
 
-      // OCR (опционально)
+      // OCR (опционально, OpenRouter)
       let viewsDetected: number | null = null;
       let ocrConfidence: string = 'none';
+      let ocrOk = false;
+      let looksLikeStory: boolean | null = null;
       if (hasViewsOcrProvider()) {
         const ocr = await detectViewsFromScreenshot(proofUrl);
         viewsDetected = ocr.views;
         ocrConfidence = ocr.confidence;
+        ocrOk = ocr.ok;
+        looksLikeStory = ocr.looksLikeTelegramStory ?? null;
+        if (ocr.error) console.warn('[register/views] OCR:', ocr.error, ocr.model);
       }
 
       const { avg, samples } = await getUserAverageViews(prisma, user.id);
@@ -131,7 +136,7 @@ export async function POST(req: NextRequest) {
           viewsProofUrl: proofUrl,
           viewsSubmittedAt: new Date(),
           viewsDetected,
-          viewsSuspicious: suspicious,
+          viewsSuspicious: suspicious || looksLikeStory === false,
         },
       });
       if (moved.count !== 1) {
@@ -151,9 +156,11 @@ export async function POST(req: NextRequest) {
       const autoOn = await isViewsAutoEnabled(prisma, event);
       const canAuto =
         autoOn &&
+        ocrOk &&
         viewsDetected != null &&
         ocrConfidence !== 'low' &&
         ocrConfidence !== 'none' &&
+        looksLikeStory !== false &&
         !suspicious &&
         !hitsCap;
 

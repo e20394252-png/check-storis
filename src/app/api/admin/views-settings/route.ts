@@ -20,7 +20,10 @@ export async function GET() {
     globalAutoPayout: auto,
     canToggleGlobal: me.isSuperAdmin,
     ocrEnabled: hasViewsOcrProvider(),
-    ocrEnv: 'OPENAI_API_KEY',
+    ocrEnv: 'OPENROUTER_API_KEY',
+    ocrModelEnv: 'OPENROUTER_VISION_MODEL',
+    ocrDefaultModel: 'google/gemma-4-31b-it:free',
+    ocrFallbackModel: 'nvidia/nemotron-3.5-super-vl:free',
     defaults: {
       buckets: DEFAULT_VIEWS_BUCKETS,
       capUsdt: DEFAULT_VIEWS_SETTINGS.capUsdt,
