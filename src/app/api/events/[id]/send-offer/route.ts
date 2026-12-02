@@ -50,6 +50,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       fileId: event.tgOfferFileId,
       imageDataUrl: event.imageUrl,
       title: event.title,
+      eventId: event.id,
     });
 
     if (!ok) {

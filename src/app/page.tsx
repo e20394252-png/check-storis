@@ -82,14 +82,77 @@ export default function App() {
   const [theme, setTheme] = useState<'light'|'dark'>('light');
   const [offerMsg, setOfferMsg] = useState('');
   const [offerBusy, setOfferBusy] = useState(false);
+  /** Deep-link ?repost=<eventId> — показать экран с одной кнопкой shareToStory */
+  const [repostFocusId, setRepostFocusId] = useState<string | null>(null);
+  const [storyMsg, setStoryMsg] = useState('');
 
-  // Apply theme
+  // Apply theme + deep link for shareToStory
   useEffect(() => {
     const saved = localStorage.getItem('cs-theme') as 'light'|'dark'|null;
     const initial = saved || 'light';
     setTheme(initial);
     document.documentElement.setAttribute('data-theme', initial);
+
+    try {
+      const qs = new URLSearchParams(window.location.search);
+      const fromQs = qs.get('repost');
+      const startParam = window.Telegram?.WebApp?.initDataUnsafe?.start_param as string | undefined;
+      const fromStart =
+        startParam?.startsWith('repost_') ? startParam.slice('repost_'.length) : null;
+      const id = fromQs || fromStart;
+      if (id) {
+        setRepostFocusId(id);
+        setFocusEventId(id);
+        setActiveTab('events');
+      }
+    } catch {
+      /* ignore */
+    }
   }, []);
+
+  const absoluteOfferMediaUrl = (eventId: string) => {
+    if (typeof window === 'undefined') return '';
+    const origin = window.location.origin;
+    return `${origin}/api/events/${eventId}/offer-media`;
+  };
+
+  const storyCaption = (ev: EventItem) =>
+    (ev.description || ev.title || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+
+  const shareToStory = (ev: EventItem) => {
+    setStoryMsg('');
+    const tg = window.Telegram?.WebApp;
+    const supports =
+      typeof tg?.shareToStory === 'function' &&
+      (typeof tg.isVersionAtLeast !== 'function' || tg.isVersionAtLeast('7.8'));
+    if (!supports) {
+      setStoryMsg(
+        'Ваш Telegram не поддерживает «Репост в сторис» (нужен клиент Bot API ≥ 7.8). Получите материал в чат с ботом и выложите вручную.',
+      );
+      return;
+    }
+    if (!ev.hasOfferMedia && !ev.imageUrl && !ev.offerMediaUrl) {
+      setStoryMsg('Нет медиа для сторис. Получите материал в чат с ботом.');
+      return;
+    }
+    const mediaUrl = absoluteOfferMediaUrl(ev.id);
+    const params: { text: string; widget_link?: { url: string; name?: string } } = {
+      text: storyCaption(ev),
+    };
+    if (ev.repostUrl && /(?:^https?:\/\/)?(?:t\.me|telegram\.me)\//i.test(ev.repostUrl)) {
+      const url = ev.repostUrl.startsWith('http') ? ev.repostUrl : `https://${ev.repostUrl}`;
+      params.widget_link = { url, name: 'Открыть' };
+    }
+    try {
+      tg.shareToStory(mediaUrl, params);
+    } catch (err) {
+      console.error('shareToStory', err);
+      setStoryMsg('Не удалось открыть сторис. Попробуйте получить материал в чат с ботом.');
+    }
+  };
 
   const toggleTheme = () => {
     const next = theme === 'light' ? 'dark' : 'light';
@@ -690,7 +753,17 @@ export default function App() {
             )}
 
             {canRepost && (regStatus === 'none' || regStatus === 'rejected') && !isPast && (
-              <div style={{ marginBottom: 10 }}>
+              <div style={{ marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {(ev.hasOfferMedia || ev.imageUrl || ev.offerMediaUrl) && (
+                  <button
+                    type="button"
+                    onClick={() => shareToStory(ev)}
+                    className="cs-btn-xl warm-btn-primary"
+                    style={{ width: '100%' }}
+                  >
+                    📲 Сделать репост
+                  </button>
+                )}
                 {ev.repostUrl ? (
                   <a href={ev.repostUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'block', textDecoration: 'none' }}>
                     <div className="warm-btn" style={{ padding: '11px 16px', textAlign: 'center', fontSize: 13 }}>🔗 Открыть публикацию для репоста</div>
@@ -703,12 +776,12 @@ export default function App() {
                     className="warm-btn"
                     style={{ width: '100%', padding: '11px 16px', fontSize: 13, cursor: 'pointer', border: 'none' }}
                   >
-                    {offerBusy ? 'Отправляем…' : '📲 Получить материал в чат с ботом'}
+                    {offerBusy ? 'Отправляем…' : '💬 Получить материал в чат с ботом'}
                   </button>
                 )}
-                {offerMsg && (
-                  <div style={{ marginTop: 8, fontSize: 12, color: offerMsg.startsWith('Не') || offerMsg.startsWith('Ошибка') ? 'var(--accent-error)' : 'var(--accent-success)' }}>
-                    {offerMsg}
+                {(storyMsg || offerMsg) && (
+                  <div style={{ fontSize: 12, color: 'var(--accent-warning)', lineHeight: 1.4 }}>
+                    {storyMsg || offerMsg}
                   </div>
                 )}
               </div>
@@ -731,13 +804,92 @@ export default function App() {
         );
   };
 
+  const repostEv = repostFocusId
+    ? events.find((e) => e.id === repostFocusId) || null
+    : null;
+
   return (
     <div className="cs-app-shell animate-fade-in">
       {activeTab === 'profile' ? (
         <ProfileView />
       ) : (
         <>
-          {user?.first_name && (
+          {repostEv && (
+            <div
+              style={{
+                marginBottom: 16,
+                padding: '18px 16px',
+                borderRadius: 14,
+                border: '1.5px solid rgba(212,168,83,0.4)',
+                background: 'linear-gradient(135deg, rgba(212,168,83,0.12), rgba(143,188,106,0.06))',
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 16, color: 'var(--accent-cream)', marginBottom: 6 }}>
+                Репост в сторис
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 12, lineHeight: 1.4 }}>
+                {repostEv.title}
+              </div>
+              {(repostEv.offerMediaUrl || repostEv.imageUrl) && (
+                <img
+                  src={repostEv.offerMediaUrl || repostEv.imageUrl || ''}
+                  alt=""
+                  style={{ width: '100%', maxHeight: 220, objectFit: 'contain', borderRadius: 10, marginBottom: 12, background: 'var(--bg-primary)' }}
+                />
+              )}
+              {(repostEv.hasOfferMedia || repostEv.imageUrl || repostEv.offerMediaUrl) && (
+                <button
+                  type="button"
+                  className="cs-btn-xl warm-btn-primary"
+                  style={{ width: '100%', marginBottom: 8 }}
+                  onClick={() => shareToStory(repostEv)}
+                >
+                  📲 Сделать репост
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={offerBusy}
+                className="warm-btn"
+                style={{ width: '100%', padding: '11px 16px', fontSize: 13, border: 'none', cursor: 'pointer' }}
+                onClick={async () => {
+                  setOfferBusy(true);
+                  setStoryMsg('');
+                  try {
+                    const res = await fetch(`/api/events/${repostEv.id}/send-offer`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ initData }),
+                    });
+                    const data = await res.json();
+                    if (data.mode === 'link' && data.url) {
+                      window.open(data.url, '_blank');
+                      setStoryMsg('Открыли публикацию');
+                    } else {
+                      setStoryMsg(data.message || data.error || 'Готово');
+                    }
+                  } catch {
+                    setStoryMsg('Ошибка сети');
+                  }
+                  setOfferBusy(false);
+                }}
+              >
+                {offerBusy ? 'Отправляем…' : '💬 Получить материал в чат с ботом'}
+              </button>
+              {storyMsg && (
+                <div style={{ marginTop: 8, fontSize: 12, color: 'var(--accent-warning)', lineHeight: 1.4 }}>{storyMsg}</div>
+              )}
+              <button
+                type="button"
+                onClick={() => setRepostFocusId(null)}
+                style={{ marginTop: 10, width: '100%', background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: 12, cursor: 'pointer' }}
+              >
+                Показать всю карточку кампании ↓
+              </button>
+            </div>
+          )}
+
+          {user?.first_name && !repostFocusId && (
             <p style={{ fontSize: 15, color: 'var(--text-muted)', margin: '0 0 10px' }}>
               Привет, <b style={{ color: 'var(--accent-cream)' }}>{user.first_name}</b>
             </p>

@@ -183,7 +183,16 @@ export async function notifyAdminNewRegistration(
 
 /** Broadcast event announcement to list of users via bot */
 export async function broadcastEventPush(
-  event: { id: string; title: string; description?: string | null; date?: Date | null; location?: string | null; repostUrl?: string | null },
+  event: {
+    id: string;
+    title: string;
+    description?: string | null;
+    date?: Date | null;
+    location?: string | null;
+    repostUrl?: string | null;
+    imageUrl?: string | null;
+    tgOfferFileId?: string | null;
+  },
   telegramIds: bigint[]
 ): Promise<{ sent: number; failed: number }> {
   const dateStr = event.date
@@ -198,9 +207,19 @@ export async function broadcastEventPush(
     (event.repostUrl ? `\n🔗 <a href="${escapeHtml(event.repostUrl)}">Открыть публикацию для репоста</a>\n` : '') +
     `\nНажми кнопку ниже чтобы зарегистрироваться!`;
 
-  const replyMarkup = JSON.stringify({
-    inline_keyboard: [[{ text: '📱 Зарегистрироваться', web_app: { url: getAppUrl() } }]],
-  });
+  const hasMedia = !!(event.imageUrl || event.tgOfferFileId);
+  const rows: { text: string; web_app?: { url: string }; url?: string }[][] = [];
+  if (hasMedia) {
+    rows.push([
+      {
+        text: '📲 Сделать репост',
+        web_app: { url: `${getAppUrl()}/?repost=${encodeURIComponent(event.id)}` },
+      },
+    ]);
+  }
+  rows.push([{ text: '📱 Зарегистрироваться', web_app: { url: getAppUrl() } }]);
+
+  const replyMarkup = JSON.stringify({ inline_keyboard: rows });
 
   let sent = 0;
   let failed = 0;

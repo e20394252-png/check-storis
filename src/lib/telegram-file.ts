@@ -66,28 +66,55 @@ export async function sendOfferToUser(params: {
   fileId?: string | null;
   imageDataUrl?: string | null;
   title: string;
+  /** Для кнопки web_app → Mini App с ?repost= */
+  eventId?: string | null;
 }): Promise<boolean> {
   const { bot } = await import('@/lib/bot');
+  const { getAppUrl } = await import('@/lib/app-url');
   const chatId = params.telegramId.toString();
   const caption =
     (params.text || params.title || 'Материал для репоста в сторис').slice(0, 900) +
     `\n\n📲 Сделайте репост в сторис и приложите скрин в приложении.`;
 
+  const reply_markup =
+    params.eventId
+      ? {
+          inline_keyboard: [
+            [
+              {
+                text: '📲 Сделать репост',
+                web_app: { url: `${getAppUrl()}/?repost=${encodeURIComponent(params.eventId)}` },
+              },
+            ],
+            [
+              {
+                text: '📱 Открыть приложение',
+                web_app: { url: getAppUrl() },
+              },
+            ],
+          ],
+        }
+      : undefined;
+
   try {
     if (params.mediaType === 'photo' && params.fileId) {
-      await bot.telegram.sendPhoto(chatId, params.fileId, { caption });
+      await bot.telegram.sendPhoto(chatId, params.fileId, { caption, reply_markup: reply_markup as any });
       return true;
     }
     if (params.mediaType === 'video' && params.fileId) {
-      await bot.telegram.sendVideo(chatId, params.fileId, { caption });
+      await bot.telegram.sendVideo(chatId, params.fileId, { caption, reply_markup: reply_markup as any });
       return true;
     }
     if (params.imageDataUrl?.startsWith('data:image')) {
       const b64 = params.imageDataUrl.replace(/^data:image\/\w+;base64,/, '');
-      await bot.telegram.sendPhoto(chatId, { source: Buffer.from(b64, 'base64') }, { caption });
+      await bot.telegram.sendPhoto(
+        chatId,
+        { source: Buffer.from(b64, 'base64') },
+        { caption, reply_markup: reply_markup as any },
+      );
       return true;
     }
-    await bot.telegram.sendMessage(chatId, caption);
+    await bot.telegram.sendMessage(chatId, caption, { reply_markup: reply_markup as any });
     return true;
   } catch (err) {
     console.error('[telegram-file] sendOfferToUser:', err);
