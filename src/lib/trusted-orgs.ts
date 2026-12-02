@@ -12,7 +12,7 @@ export const TRUSTED_DEFAULTS = {
   defaultBudgetUsdt: 50,
   draftTtlHours: 2,
   markupRate: 1.2,
-  budgetPresets: [20, 50, 100, 200] as number[],
+  budgetPresets: [10, 20, 50, 100] as number[],
 };
 
 export type TrustedOrganizerRow = {
