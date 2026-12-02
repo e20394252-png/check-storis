@@ -145,6 +145,43 @@ model AppSetting {
   updatedAt DateTime @updatedAt
 }
 
+/// Доверенные организаторы (Telegram ID) — запуск views-кампаний из ЛС бота
+model TrustedOrganizer {
+  id          String   @id @default(uuid())
+  telegramId  BigInt   @unique
+  label       String?
+  /// Коэффициент «наценки» к бюджету для порога баланса / инвойса (1.0 = без наценки, 1.2 = +20%)
+  markupRate  Float    @default(1.2)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Черновик кампании из оффера доверенного ID (TTL)
+model TrustedCampaignDraft {
+  id               String   @id @default(uuid())
+  telegramId       BigInt
+  status           String   @default("draft") // draft | awaiting_payment | launched | cancelled | expired
+  offerText        String?  @db.Text
+  offerLink        String?
+  mediaType        String?  // photo | video | null
+  mediaFileId      String?
+  title            String
+  description      String?  @db.Text
+  budgetUsdt       Float
+  markupRate       Float    @default(1.2)
+  pendingBudgetInput Boolean @default(false)
+  eventId          String?
+  invoiceId        String?
+  invoiceUrl       String?
+  previewMessageId Int?
+  createdAt        DateTime @default(now())
+  expiresAt        DateTime
+  launchedAt       DateTime?
+  updatedAt        DateTime @updatedAt
+
+  @@index([telegramId, status])
+}
+
 model PaymentRequest {
   id          String   @id @default(uuid())
   eventId     String
