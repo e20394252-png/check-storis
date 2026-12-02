@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useRef } from 'react';
+import { buildStoryCaption } from '@/lib/story-caption';
 
 declare global { interface Window { Telegram: any; } }
 
@@ -116,11 +117,14 @@ export default function App() {
     return `${origin}/api/events/${eventId}/offer-media`;
   };
 
-  const storyCaption = (ev: EventItem) =>
-    (ev.description || ev.title || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 200);
+  const storyCaption = (ev: EventItem) => {
+    const isPremium = !!window.Telegram?.WebApp?.initDataUnsafe?.user?.is_premium;
+    return buildStoryCaption({
+      description: ev.description,
+      title: ev.title,
+      isPremium,
+    });
+  };
 
   const shareToStory = (ev: EventItem) => {
     setStoryMsg('');
