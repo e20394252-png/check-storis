@@ -372,6 +372,17 @@ export async function POST(req: NextRequest) {
       ON CONFLICT ("telegramId") DO NOTHING;
     `);
 
+    await run('Event.tgOfferFileId', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "tgOfferFileId" TEXT;`);
+    await run('Event.tgOfferMediaType', `ALTER TABLE "Event" ADD COLUMN IF NOT EXISTS "tgOfferMediaType" TEXT;`);
+
+    try {
+      const { backfillTrustedEventMedia } = await import('@/lib/trusted-campaign');
+      const bf = await backfillTrustedEventMedia(prisma);
+      results.push(`✅ Backfill trusted event media: ${bf.updated}`);
+    } catch (e: any) {
+      results.push(`⚠️ Backfill trusted event media: ${e.message?.split('\n')[0] || e}`);
+    }
+
     const tables = await prisma.$queryRawUnsafe<{ tablename: string }[]>(
       `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;`
     );

@@ -9,6 +9,7 @@ type RegStatus = 'none' | 'pending' | 'awaiting_views' | 'views_pending' | 'appr
 interface EventItem {
   id: string; title: string; description?: string|null; date?: string|null;
   location?: string|null; repostUrl?: string|null; imageUrl?: string|null;
+  hasOfferMedia?: boolean; tgOfferMediaType?: string|null; offerMediaUrl?: string|null;
   price?: number|null; discountPrice?: number|null;
   isPaidRepost?: boolean; payoutMode?: string|null; repostRewardUsdt?: number|null;
   repostsNeeded?: number|null; repostsFilled?: number;
@@ -79,6 +80,8 @@ export default function App() {
   const [withdrawing, setWithdrawing] = useState(false);
   const [withdrawMsg, setWithdrawMsg] = useState('');
   const [theme, setTheme] = useState<'light'|'dark'>('light');
+  const [offerMsg, setOfferMsg] = useState('');
+  const [offerBusy, setOfferBusy] = useState(false);
 
   // Apply theme
   useEffect(() => {
@@ -480,10 +483,36 @@ export default function App() {
         const isPast = false;
         const isViewsMode = !!ev.isPaidRepost && ev.payoutMode === 'views';
 
-        const stepRepostDone = !!ev.repostUrl && regStatus !== 'none';
+        const canRepost =
+          !!ev.repostUrl || !!ev.hasOfferMedia || !!ev.description || !!ev.offerMediaUrl;
+        const stepRepostDone = canRepost && regStatus !== 'none';
         const stepUploadDone = ['pending', 'awaiting_views', 'views_pending', 'approved', 'expired'].includes(regStatus);
         const stepViewsDone = ['views_pending', 'approved'].includes(regStatus);
         const stepDone = regStatus === 'approved';
+        const mediaUrl = ev.offerMediaUrl || ev.imageUrl || null;
+
+        const requestOffer = async () => {
+          if (!initData) return;
+          if (ev.repostUrl) {
+            window.open(ev.repostUrl, '_blank', 'noopener,noreferrer');
+            return;
+          }
+          setOfferBusy(true); setOfferMsg('');
+          try {
+            const res = await fetch(`/api/events/${ev.id}/send-offer`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ initData }),
+            });
+            const data = await res.json();
+            if (!res.ok) setOfferMsg(data.error || 'Не удалось отправить');
+            else if (data.mode === 'link' && data.url) window.open(data.url, '_blank', 'noopener,noreferrer');
+            else setOfferMsg(data.message || 'Отправили в чат с ботом');
+          } catch {
+            setOfferMsg('Ошибка сети');
+          }
+          setOfferBusy(false);
+        };
 
         return (
           <div key={ev.id} className="cs-hero-card" style={{ padding: '18px 20px', marginBottom: 14, position: 'relative', overflow: 'hidden', opacity: isPast ? 0.7 : 1,
@@ -493,7 +522,7 @@ export default function App() {
               <p className="cs-section-label">Ваши шаги</p>
               <div className={`cs-step ${stepRepostDone || regStatus !== 'none' ? 'done' : ''}`}>
                 <span className="cs-step-num">{stepRepostDone || regStatus !== 'none' ? '✓' : '1'}</span>
-                <span><strong>Репост</strong> — откройте публикацию</span>
+                <span><strong>Репост</strong> — {ev.repostUrl ? 'откройте публикацию' : 'получите материал и выложите в сторис'}</span>
               </div>
               <div className={`cs-step ${stepUploadDone ? 'done' : ''}`}>
                 <span className="cs-step-num">{stepUploadDone ? '✓' : '2'}</span>
@@ -526,8 +555,30 @@ export default function App() {
               </div>
             )}
 
-            {/* Картинка мероприятия */}
-            {ev.imageUrl && <img src={ev.imageUrl} alt="" className="event-image" />}
+            {/* Картинка / медиа оффера */}
+            {mediaUrl && (
+              <div style={{ marginBottom: 12 }}>
+                {ev.tgOfferMediaType === 'video' && !ev.imageUrl ? (
+                  <video
+                    src={mediaUrl}
+                    controls
+                    playsInline
+                    className="event-image"
+                    style={{ width: '100%', borderRadius: 12, background: '#000' }}
+                  />
+                ) : (
+                  <img src={mediaUrl} alt="" className="event-image" />
+                )}
+                <a
+                  href={mediaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: 'inline-block', marginTop: 8, fontSize: 12, color: 'var(--accent-gold)', fontWeight: 600 }}
+                >
+                  ↗ Открыть / скачать медиа
+                </a>
+              </div>
+            )}
 
             {/* Paid repost badge */}
             {ev.isPaidRepost && isViewsMode && (
@@ -638,10 +689,29 @@ export default function App() {
               </div>
             )}
 
-            {ev.repostUrl && (regStatus === 'none' || regStatus === 'rejected') && !isPast && (
-              <a href={ev.repostUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'block', textDecoration: 'none', marginBottom: 10 }}>
-                <div className="warm-btn" style={{ padding: '11px 16px', textAlign: 'center', fontSize: 13 }}>🔗 Открыть публикацию для репоста</div>
-              </a>
+            {canRepost && (regStatus === 'none' || regStatus === 'rejected') && !isPast && (
+              <div style={{ marginBottom: 10 }}>
+                {ev.repostUrl ? (
+                  <a href={ev.repostUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'block', textDecoration: 'none' }}>
+                    <div className="warm-btn" style={{ padding: '11px 16px', textAlign: 'center', fontSize: 13 }}>🔗 Открыть публикацию для репоста</div>
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={offerBusy}
+                    onClick={requestOffer}
+                    className="warm-btn"
+                    style={{ width: '100%', padding: '11px 16px', fontSize: 13, cursor: 'pointer', border: 'none' }}
+                  >
+                    {offerBusy ? 'Отправляем…' : '📲 Получить материал в чат с ботом'}
+                  </button>
+                )}
+                {offerMsg && (
+                  <div style={{ marginTop: 8, fontSize: 12, color: offerMsg.startsWith('Не') || offerMsg.startsWith('Ошибка') ? 'var(--accent-error)' : 'var(--accent-success)' }}>
+                    {offerMsg}
+                  </div>
+                )}
+              </div>
             )}
 
             {!isPast && (regStatus === 'none' || regStatus === 'rejected') && !isOpen && (

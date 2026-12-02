@@ -137,6 +137,17 @@ async function ensureOrganizer(prisma: PrismaClient, telegramId: bigint, display
   });
 }
 
+async function resolveOfferImageUrl(draft: TrustedCampaignDraft): Promise<string | null> {
+  if (!draft.mediaFileId || draft.mediaType !== 'photo') return null;
+  try {
+    const { telegramFileToDataUrl } = await import('@/lib/telegram-file');
+    return await telegramFileToDataUrl(draft.mediaFileId);
+  } catch (err) {
+    console.error('[trusted-campaign] download offer photo:', err);
+    return null;
+  }
+}
+
 async function createViewsEvent(
   prisma: PrismaClient,
   draft: TrustedCampaignDraft,
@@ -146,11 +157,15 @@ async function createViewsEvent(
   const settings = await getTrustedGlobalSettings(prisma);
   const campaignBudget = round2(draft.budgetUsdt);
   const campaignTotal = round2(campaignBudget * draft.markupRate);
+  const imageUrl = await resolveOfferImageUrl(draft);
   return prisma.event.create({
     data: {
       title: draft.title,
       description: draft.description,
       repostUrl: draft.offerLink,
+      imageUrl,
+      tgOfferFileId: draft.mediaFileId || null,
+      tgOfferMediaType: draft.mediaType || null,
       isActive: status === 'active',
       isPaidRepost: true,
       payoutMode: 'views',
@@ -166,6 +181,39 @@ async function createViewsEvent(
       viewsAutoPayout: false,
     },
   });
+}
+
+/**
+ * Подтянуть медиа/file_id из TrustedCampaignDraft на Event без imageUrl
+ * (для кампаний, созданных до фикса). Безопасно вызывать повторно.
+ */
+export async function backfillTrustedEventMedia(prisma: PrismaClient): Promise<{ updated: number }> {
+  const drafts = await prisma.trustedCampaignDraft.findMany({
+    where: {
+      eventId: { not: null },
+      OR: [{ mediaFileId: { not: null } }, { offerLink: { not: null } }],
+    },
+  });
+  let updated = 0;
+  for (const d of drafts) {
+    if (!d.eventId) continue;
+    const event = await prisma.event.findUnique({ where: { id: d.eventId } });
+    if (!event) continue;
+    const patch: Record<string, unknown> = {};
+    if (!event.repostUrl && d.offerLink) patch.repostUrl = d.offerLink;
+    if (!event.tgOfferFileId && d.mediaFileId) {
+      patch.tgOfferFileId = d.mediaFileId;
+      patch.tgOfferMediaType = d.mediaType || null;
+    }
+    if (!event.imageUrl && d.mediaFileId && d.mediaType === 'photo') {
+      const dataUrl = await resolveOfferImageUrl(d);
+      if (dataUrl) patch.imageUrl = dataUrl;
+    }
+    if (Object.keys(patch).length === 0) continue;
+    await prisma.event.update({ where: { id: event.id }, data: patch });
+    updated++;
+  }
+  return { updated };
 }
 
 async function pushEventToUsers(prisma: PrismaClient, eventId: string) {
