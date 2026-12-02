@@ -83,6 +83,9 @@ model Event {
   viewsReminderHours Float?                   // через сколько часов напоминать (default 18)
   viewsWindowMaxHours Float?                  // окно приёма 2-го скрина (default 26)
   viewsAutoPayout  Boolean  @default(false)   // авто-выплата по OCR для этой кампании
+  /// Telegram file_id оффера (фото/видео из ЛС доверенного) — для прокси и «прислать в чат»
+  tgOfferFileId    String?
+  tgOfferMediaType String?                    // photo | video
 
   organizer       Organizer?       @relation(fields: [organizerId], references: [id])
   registrations   Registration[]

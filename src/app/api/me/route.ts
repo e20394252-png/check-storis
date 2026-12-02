@@ -120,6 +120,10 @@ export async function GET(req: NextRequest) {
           location: ev.location,
           repostUrl: ev.repostUrl,
           imageUrl: ev.imageUrl,
+          hasOfferMedia: !!(ev.imageUrl || ev.tgOfferFileId),
+          tgOfferMediaType: ev.tgOfferMediaType || null,
+          offerMediaUrl:
+            ev.imageUrl || ev.tgOfferFileId ? `/api/events/${ev.id}/offer-media` : null,
           price: ev.price,
           discountPrice: ev.discountPrice,
           // Paid repost fields
