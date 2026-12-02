@@ -277,9 +277,12 @@ export default function AdminClient({ organizer, onLogout }: { organizer: Org; o
             {organizer.isSuperAdmin && <TabBtn id="referrals" label="🔗 Рефералы" />}
             {organizer.isSuperAdmin && <TabBtn id="cryptobot" label="💳 CryptoBot" />}
             {organizer.isSuperAdmin && <TabBtn id="viewsauto" label="👁 Авто-охваты" />}
+            {organizer.isSuperAdmin && <TabBtn id="trusted" label="🔐 Доверенные" />}
             <p style={{ width: '100%', fontSize: 12, color: muted, marginTop: 12 }}>Классический UI v1: design/legacy/ui-v1/</p>
           </div>
         )}
+
+        {tab === 'trusted' && organizer.isSuperAdmin && <TrustedOrgsPanel showToast={showToast} />}
 
         {tab === 'viewsauto' && organizer.isSuperAdmin && (
           <div style={{ background: card, border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20, maxWidth: 480 }}>
@@ -1707,6 +1710,145 @@ function ReferralsPanel({ users, earnings, stats }: { users: RefUser[]; earnings
   );
 }
 
+
+type TrustedRow = { id: string; telegramId: string; label: string | null; markupRate: number; createdAt: string };
+
+function TrustedOrgsPanel({ showToast }: { showToast: (msg: string, type?: 'ok' | 'err') => void }) {
+  const [rows, setRows] = useState<TrustedRow[]>([]);
+  const [defaultBudget, setDefaultBudget] = useState('50');
+  const [fixedThreshold, setFixedThreshold] = useState('');
+  const [ttlHours, setTtlHours] = useState('2');
+  const [tgId, setTgId] = useState('');
+  const [label, setLabel] = useState('');
+  const [markup, setMarkup] = useState('1.2');
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    const res = await fetch('/api/admin/trusted', { credentials: 'include' });
+    const d = await res.json();
+    if (d.organizers) setRows(d.organizers);
+    if (d.settings) {
+      setDefaultBudget(String(d.settings.defaultBudgetUsdt ?? 50));
+      setFixedThreshold(
+        d.settings.fixedBalanceThresholdUsdt != null ? String(d.settings.fixedBalanceThresholdUsdt) : '',
+      );
+      setTtlHours(String(d.settings.draftTtlHours ?? 2));
+    }
+  };
+
+  useEffect(() => { load().catch(() => {}); }, []);
+
+  const add = async () => {
+    if (!tgId.trim()) { showToast('Укажите Telegram ID', 'err'); return; }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/admin/trusted', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          telegramId: tgId.trim(),
+          label: label.trim() || null,
+          markupRate: Number(markup) || 1.2,
+        }),
+      });
+      const d = await res.json();
+      if (!res.ok) showToast(d.error || 'Ошибка', 'err');
+      else {
+        showToast('Сохранено');
+        setTgId(''); setLabel(''); setMarkup('1.2');
+        await load();
+      }
+    } catch { showToast('Ошибка сети', 'err'); }
+    setBusy(false);
+  };
+
+  const remove = async (id: string) => {
+    setBusy(true);
+    await fetch('/api/admin/trusted', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    showToast('Удалено');
+    await load();
+    setBusy(false);
+  };
+
+  const saveSettings = async () => {
+    setBusy(true);
+    const res = await fetch('/api/admin/trusted', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultBudgetUsdt: Number(defaultBudget),
+        fixedBalanceThresholdUsdt: fixedThreshold === '' ? null : Number(fixedThreshold),
+        draftTtlHours: Number(ttlHours),
+      }),
+    });
+    const d = await res.json();
+    if (d.success) showToast('Настройки сохранены');
+    else showToast(d.error || 'Ошибка', 'err');
+    setBusy(false);
+  };
+
+  return (
+    <div style={{ display: 'grid', gap: 16, maxWidth: 720 }}>
+      <div style={{ background: card, border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20 }}>
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>Доверенные Telegram ID</div>
+        <p style={{ fontSize: 13, color: muted, marginBottom: 14, lineHeight: 1.45 }}>
+          Эти ID могут прислать оффер боту в личку — появится черновик кампании по охвату с кнопками «Запустить» / «Отмена».
+          Выплаты идут с баланса Crypto Pay приложения (без предоплаты, если баланс достаточен).
+        </p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr 0.7fr auto', gap: 8, marginBottom: 12 }}>
+          <input value={tgId} onChange={(e) => setTgId(e.target.value)} placeholder="Telegram ID" style={inp} />
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Имя / заметка" style={inp} />
+          <input value={markup} onChange={(e) => setMarkup(e.target.value)} placeholder="×1.2" style={inp} title="Коэффициент" />
+          <button type="button" disabled={busy} onClick={add} className="cs-btn-xl warm-btn-primary" style={{ padding: '10px 14px' }}>
+            +
+          </button>
+        </div>
+        {rows.length === 0 ? (
+          <div style={{ fontSize: 13, color: muted }}>Список пуст — после миграции появятся стартовые ID.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {rows.map((r) => (
+              <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div style={{ fontWeight: 700, color: cream, fontFamily: 'monospace' }}>{r.telegramId}</div>
+                  <div style={{ fontSize: 12, color: muted }}>{r.label || 'без заметки'} · ×{r.markupRate}</div>
+                </div>
+                <button type="button" disabled={busy} onClick={() => remove(r.id)} style={{ background: 'none', border: 'none', color: error, cursor: 'pointer', fontSize: 12 }}>
+                  Удалить
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div style={{ background: card, border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20 }}>
+        <div style={{ fontWeight: 700, marginBottom: 10 }}>Дефолты быстрых кампаний</div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 12 }}>
+          <div>
+            <label className="cs-field-label">Бюджет по умолчанию (USDT)</label>
+            <input value={defaultBudget} onChange={(e) => setDefaultBudget(e.target.value)} style={inp} />
+          </div>
+          <div>
+            <label className="cs-field-label">Фикс. порог баланса (опц.)</label>
+            <input value={fixedThreshold} onChange={(e) => setFixedThreshold(e.target.value)} style={inp} placeholder="пусто = бюджет×коэф." />
+          </div>
+          <div>
+            <label className="cs-field-label">TTL черновика (часы)</label>
+            <input value={ttlHours} onChange={(e) => setTtlHours(e.target.value)} style={inp} />
+          </div>
+        </div>
+        <button type="button" disabled={busy} onClick={saveSettings} className="cs-btn-xl warm-btn-primary">
+          Сохранить настройки
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // Кнопка миграции БД (суперадмин)
 function MigrateButton() {

@@ -40,6 +40,8 @@ export async function POST(req: NextRequest) {
     }
 
     let parsed: {
+      type?: string;
+      draftId?: string;
       eventId?: string;
       organizerId?: string;
       additionalSlots?: number;
@@ -52,7 +54,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    const { eventId, organizerId, additionalSlots, additionalBudget } = parsed;
+    const { eventId, organizerId, additionalSlots, additionalBudget, draftId, type } = parsed;
     const paidAmount = parseFloat(invoice.amount);
 
     const prisma = getPrisma();
@@ -86,6 +88,45 @@ export async function POST(req: NextRequest) {
     if (!event) {
       console.error('[cryptobot-webhook] Event not found:', eventId);
       return NextResponse.json({ ok: true });
+    }
+
+    if (type === 'trusted_topup' && draftId) {
+      const { activateDraftAfterPayment } = await import('@/lib/trusted-campaign');
+      const push = await activateDraftAfterPayment(prisma, draftId, eventId);
+      const orgTelegramId = event.organizer?.telegram_id;
+      if (orgTelegramId) {
+        const { notifyOrgPaymentReceived } = await import('@/lib/notify');
+        notifyOrgPaymentReceived(
+          orgTelegramId,
+          event.title,
+          Number.isFinite(paidAmount) ? paidAmount : 0,
+        ).catch(console.error);
+        try {
+          const { bot } = await import('@/lib/bot');
+          await bot.telegram.sendMessage(
+            Number(orgTelegramId),
+            `✅ Пополнение получено, кампания «${event.title}» запущена` +
+              (push && 'sent' in push ? `\nРассылка: ${push.sent} ок` : ''),
+          );
+        } catch (e) {
+          console.error('[cryptobot-webhook] trusted notify:', e);
+        }
+      }
+      if (organizerId) {
+        await prisma.organizerBalance.upsert({
+          where: { organizerId },
+          create: {
+            organizerId,
+            balance: 0,
+            totalDeposited: Number.isFinite(paidAmount) ? paidAmount : 0,
+            totalSpent: 0,
+          },
+          update: {
+            totalDeposited: { increment: Number.isFinite(paidAmount) ? paidAmount : 0 },
+          },
+        });
+      }
+      return NextResponse.json({ ok: true, trusted: true });
     }
 
     if (additionalBudget && additionalBudget > 0) {

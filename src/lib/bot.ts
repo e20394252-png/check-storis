@@ -432,6 +432,125 @@ bot.on('callback_query', async (ctx) => {
       return;
     }
 
+    // ── Trusted organizer draft actions: td:{op}:{draftId}[:extra] ──
+    if (data.startsWith('td:')) {
+      const parts = data.split(':');
+      const op = parts[1];
+      const draftId = parts[2];
+      const extra = parts[3];
+      if (!op || !draftId) {
+        await ctx.answerCbQuery('Bad callback');
+        return;
+      }
+
+      const prisma = getPrisma();
+      const {
+        AlreadyLaunchedError,
+        DraftGoneError,
+        cancelDraft,
+        getActiveDraft,
+        launchTrustedDraft,
+        markAwaitingBudgetInput,
+        setDraftBudget,
+      } = await import('@/lib/trusted-campaign');
+      const { findTrustedByTelegramId } = await import('@/lib/trusted-orgs');
+      const { draftKeyboard, previewText, topupKeyboard } = await import('@/lib/trusted-bot-ui');
+
+      const tgId = BigInt(ctx.from.id);
+      const trusted = await findTrustedByTelegramId(prisma, tgId);
+      if (!trusted) {
+        await ctx.answerCbQuery('⛔ Нет доступа');
+        return;
+      }
+
+      try {
+        const draft = await getActiveDraft(prisma, draftId);
+        if (draft.telegramId !== tgId) {
+          await ctx.answerCbQuery('⛔ Чужой черновик');
+          return;
+        }
+
+        if (op === 'c') {
+          await cancelDraft(prisma, draftId);
+          await ctx.answerCbQuery('Отменено');
+          await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+          await ctx.reply('❌ Черновик отменён');
+          return;
+        }
+
+        if (op === 'bi') {
+          await markAwaitingBudgetInput(prisma, draftId);
+          await ctx.answerCbQuery('Введите бюджет');
+          await ctx.reply('Введите бюджет кампании числом (USDT), например: 75');
+          return;
+        }
+
+        if (op === 'b' && extra) {
+          const amount = Number(extra);
+          const updated = await setDraftBudget(prisma, draftId, amount);
+          await ctx.answerCbQuery(`Бюджет ${amount} USDT`);
+          await ctx.editMessageText(previewText(updated), {
+            parse_mode: 'HTML',
+            reply_markup: draftKeyboard(draftId) as any,
+          }).catch(async () => {
+            await ctx.reply(previewText(updated), {
+              parse_mode: 'HTML',
+              reply_markup: draftKeyboard(draftId) as any,
+            });
+          });
+          return;
+        }
+
+        if (op === 'l' || op === 'f') {
+          await ctx.answerCbQuery(op === 'f' ? 'Форс-запуск…' : 'Запуск…');
+          const result = await launchTrustedDraft(prisma, draftId, {
+            force: op === 'f',
+            displayName: ctx.from.first_name || ctx.from.username || 'Trusted',
+          });
+          if (result.kind === 'launched') {
+            await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+            await ctx.reply(
+              `✅ Кампания запущена${result.forced ? ' (всё равно)' : ''}\n` +
+                `«${result.draft.title}»\n` +
+                `Бюджет ${result.draft.budgetUsdt} USDT\n` +
+                `Баланс Crypto Pay: ${result.balance.toFixed(2)} USDT (порог ${result.required.toFixed(2)})\n` +
+                `Рассылка: ${result.push.sent} ок / ${result.push.failed} ошибок`,
+            );
+          } else {
+            await ctx.reply(
+              `⚠️ Баланс Crypto Pay: <b>${result.balance.toFixed(2)}</b> USDT\n` +
+                `Нужно ориентировочно <b>${result.required.toFixed(2)}</b> USDT\n` +
+                `Недостаёт ≈ <b>${result.shortfall.toFixed(2)}</b> USDT\n\n` +
+                `Оплатите пополнение — кампания запустится автоматически после оплаты.` +
+                (result.canForce
+                  ? `\n\nИли «Запустить всё равно», если готовы рискнуть при низком балансе.`
+                  : ''),
+              {
+                parse_mode: 'HTML',
+                reply_markup: topupKeyboard(draftId, result.invoiceUrl, result.canForce) as any,
+              },
+            );
+          }
+          return;
+        }
+
+        await ctx.answerCbQuery('Неизвестная команда');
+      } catch (err) {
+        if (err instanceof AlreadyLaunchedError) {
+          await ctx.answerCbQuery('Уже запущено');
+          return;
+        }
+        if (err instanceof DraftGoneError) {
+          await ctx.answerCbQuery('Черновик недоступен');
+          return;
+        }
+        console.error('[td] callback:', err);
+        await ctx.answerCbQuery('Ошибка');
+        await ctx.reply(`❌ ${err instanceof Error ? err.message : 'Ошибка запуска'}`);
+      }
+      return;
+    }
+
     // ── Global auto payout toggle (superadmin) ──
     if (data.startsWith('views_auto:')) {
       const enabled = data.split(':')[1] === 'on';
@@ -459,6 +578,92 @@ bot.on('callback_query', async (ctx) => {
   } catch (err) {
     console.error('callback_query error:', err);
     await ctx.answerCbQuery('Ошибка сервера');
+  }
+});
+
+/**
+ * Доверенный организатор присылает оффер в ЛС → черновик views-кампании.
+ * Не перехватывает команды (/…) и не мешает callback-сценариям.
+ */
+bot.on('message', async (ctx, next) => {
+  try {
+    const msg = ctx.message as any;
+    if (!msg || msg.chat?.type !== 'private') return next();
+    if (!ctx.from?.id) return next();
+
+    // Команды и deep-link /start обрабатываются отдельно
+    if (typeof msg.text === 'string' && msg.text.startsWith('/')) return next();
+
+    const prisma = getPrisma();
+    const { findTrustedByTelegramId } = await import('@/lib/trusted-orgs');
+    const tgId = BigInt(ctx.from.id);
+    const trusted = await findTrustedByTelegramId(prisma, tgId);
+    if (!trusted) return next();
+
+    const {
+      createDraftFromOffer,
+      setDraftBudget,
+      getActiveDraft,
+    } = await import('@/lib/trusted-campaign');
+    const { draftKeyboard, previewText } = await import('@/lib/trusted-bot-ui');
+
+    // Ответ числом = свой бюджет для черновика с pendingBudgetInput
+    if (typeof msg.text === 'string' && /^\d+([.,]\d+)?$/.test(msg.text.trim())) {
+      const open = await prisma.trustedCampaignDraft.findFirst({
+        where: { telegramId: tgId, status: 'draft', pendingBudgetInput: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (open) {
+        const draft = await getActiveDraft(prisma, open.id);
+        if (draft.status === 'draft') {
+          const amount = Number(msg.text.trim().replace(',', '.'));
+          const updated = await setDraftBudget(prisma, open.id, amount);
+          await ctx.reply(previewText(updated), {
+            parse_mode: 'HTML',
+            reply_markup: draftKeyboard(updated.id) as any,
+          });
+          return;
+        }
+      }
+    }
+
+    const text = typeof msg.text === 'string' ? msg.text : null;
+    const caption = typeof msg.caption === 'string' ? msg.caption : null;
+    let mediaType: 'photo' | 'video' | null = null;
+    let mediaFileId: string | null = null;
+    if (Array.isArray(msg.photo) && msg.photo.length) {
+      mediaType = 'photo';
+      mediaFileId = msg.photo[msg.photo.length - 1].file_id;
+    } else if (msg.video?.file_id) {
+      mediaType = 'video';
+      mediaFileId = msg.video.file_id;
+    }
+
+    // Пустое сообщение без текста/медиа — пропускаем
+    if (!text && !caption && !mediaFileId) return next();
+
+    const draft = await createDraftFromOffer(prisma, {
+      telegramId: tgId,
+      text,
+      caption,
+      mediaType,
+      mediaFileId,
+      displayName: ctx.from.first_name || ctx.from.username || trusted.label || 'Trusted',
+    });
+
+    const sent = await ctx.reply(previewText(draft), {
+      parse_mode: 'HTML',
+      reply_markup: draftKeyboard(draft.id) as any,
+    });
+    if (sent?.message_id) {
+      await prisma.trustedCampaignDraft.update({
+        where: { id: draft.id },
+        data: { previewMessageId: sent.message_id },
+      });
+    }
+  } catch (err) {
+    console.error('[trusted-offer] message handler:', err);
+    return next();
   }
 });
 
